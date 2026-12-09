@@ -1,0 +1,15 @@
+# Third-party programs: install locally, see README.md
+PTGui.app/
+tools/
+
+# Uploaded photos, stitched panoramas and test material (may contain location data)
+app/data/
+test_stitch/
+4 0.5 landscape photos/
+8 1.0 portrait photos/
+
+# Installed packages and local noise
+node_modules/
+__pycache__/
+*.log
+.DS_Store

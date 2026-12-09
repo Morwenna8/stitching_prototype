@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CityEdit — NYC panoramas</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/vendor/pannellum/pannellum.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="bar">
+    <h1>CityEdit <span>NYC panoramas</span></h1>
+    <p id="hint">Click the map to add a panorama</p>
+    <p id="count" aria-live="polite"></p>
+  </header>
+
+  <main id="map" aria-label="Map of New York City"></main>
+
+  <div id="viewer" class="viewer" hidden role="dialog" aria-modal="true" aria-labelledby="viewer-title">
+    <div class="viewer-bar">
+      <div class="viewer-heading">
+        <h2 id="viewer-title"></h2>
+        <p id="viewer-note"></p>
+      </div>
+      <div class="segmented" role="group" aria-label="View mode">
+        <button type="button" id="mode-sphere" aria-pressed="false">Look around</button>
+        <button type="button" id="mode-flat" aria-pressed="false">Flat</button>
+      </div>
+      <button type="button" id="viewer-close" class="icon-btn" aria-label="Close panorama">✕</button>
+    </div>
+    <div id="viewer-stage" class="viewer-stage"></div>
+  </div>
+
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/vendor/pannellum/pannellum.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
