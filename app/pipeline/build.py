@@ -82,13 +82,96 @@ def align_run(work, hbin, data, imgs, fov, closed):
         opt = ",".join(f"{v}{k}" for k in range(1, len(imgs)) for v in "ypr")
         run([hbin / "pto_var", "--opt", opt, "-o", pto, pto])
         run([hbin / "autooptimiser", "-n", "-o", pto, pto])
-        run([hbin / "pano_modify", "--straighten", "-o", pto, pto])
-    poses = read_poses(pto)
+    tilts = [data.get("tilts", [None] * len(data["images"]))[i] for i in imgs]
+    if all(tilts):
+        poses = level(read_poses(pto), tilts)
+        how = "tilt sensor"
+    else:
+        # No sensor reading: let Hugin level the run from the photos alone, which is
+        # only a guess at where the horizon is.
+        if len(imgs) > 1:
+            run([hbin / "pano_modify", "--straighten", "-o", pto, pto])
+        poses = read_poses(pto)
+        how = "estimate"
     yaws = [((p["y"] - poses[0]["y"] + 180) % 360) - 180 for p in poses]
     for k in range(1, len(yaws)):
         while yaws[k] < yaws[k - 1]:
             yaws[k] += 360
-    return [{"y": y, "p": p["p"], "r": p["r"]} for y, p in zip(yaws, poses)]
+    return [{"y": y, "p": p["p"], "r": p["r"]} for y, p in zip(yaws, poses)], how
+
+
+# Sign conventions for roll, chosen as the pair under which the photos of a linked
+# run agree best about which way is up (2-3 degrees of disagreement on a real
+# eight-photo set, against 3-9 degrees with Hugin's sign flipped).
+HUGIN_ROLL_SIGN = -1
+SENSOR_ROLL_SIGN = -1
+
+
+def rot_y(deg):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+
+
+def rot_x(deg):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[1, 0, 0], [0, c, s], [0, -s, c]])
+
+
+def rot_z(deg):
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+
+
+def camera_matrix(pose):
+    """Camera-to-panorama rotation: x right, y up, z toward yaw 0."""
+    return rot_y(pose["y"]) @ rot_x(pose["p"]) @ rot_z(HUGIN_ROLL_SIGN * pose["r"])
+
+
+def sensed_up(tilt):
+    """True 'up' in the camera's own frame, from the phone's tilt sensor."""
+    p, r = math.radians(tilt["pitch"]), math.radians(SENSOR_ROLL_SIGN * tilt["roll"])
+    return np.array([math.sin(r) * math.cos(p), math.cos(r) * math.cos(p), math.sin(p)])
+
+
+def up_spread(poses, tilts):
+    """How much the photos of a run disagree about which way is up, in degrees."""
+    ups = np.array([camera_matrix(q) @ sensed_up(t) for q, t in zip(poses, tilts)])
+    mean = ups.mean(axis=0)
+    mean /= np.linalg.norm(mean)
+    return float(np.degrees(np.arccos(np.clip(ups @ mean, -1, 1))).mean()), mean
+
+
+def level(poses, tilts):
+    """Rotate a run of aligned photos as one piece so the sensed 'up' is vertical.
+
+    Hugin fixes how the photos sit relative to each other; the tilt sensor says
+    where the true horizon is. Each photo's sensed up-direction is carried into
+    panorama space, the directions are averaged, and the whole run is tilted so
+    that average points straight up.
+    """
+    _, up = up_spread(poses, tilts)
+    axis = np.cross(up, [0, 1, 0])
+    sin, cos = np.linalg.norm(axis), float(up[1])
+    if sin < 1e-9:
+        fix = np.eye(3)
+    else:
+        k = axis / sin
+        K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+        fix = np.eye(3) + sin * K + (1 - cos) * (K @ K)
+    out = []
+    for pose in poses:
+        R = fix @ camera_matrix(pose)
+        yaw = math.degrees(math.atan2(R[0, 2], R[2, 2]))
+        pitch = math.degrees(math.asin(max(-1, min(1, R[1, 2]))))
+        M = rot_x(pitch).T @ rot_y(yaw).T @ R
+        out.append({"y": yaw, "p": pitch, "r": HUGIN_ROLL_SIGN * math.degrees(math.atan2(M[1, 0], M[0, 0]))})
+    # A tilt of the whole run cannot remove an offset shared by photos facing different
+    # ways (it shows up when the lens angle is slightly off). Take that out too, so on
+    # average each photo sits at exactly the pitch its sensor reported.
+    offset = sum(q["p"] - t["pitch"] for q, t in zip(out, tilts)) / len(out)
+    for q in out:
+        q["p"] -= offset
+    return out
 
 
 def clean_rows(alpha, left, right):
@@ -111,7 +194,10 @@ def main():
     runs, closed = split_runs(n, data["joins"])
     print(f"lens {fov:.1f} deg wide; linked runs {[[i + 1 for i in r] for r in runs]}", flush=True)
 
-    aligned = [align_run(work, hbin, data, r, fov, closed) for r in runs]
+    results = [align_run(work, hbin, data, r, fov, closed) for r in runs]
+    aligned = [poses for poses, _ in results]
+    horizon = "tilt sensor" if all(how == "tilt sensor" for _, how in results) else "estimate"
+    print(f"horizon from {horizon}", flush=True)
     spans = [a[-1]["y"] for a in aligned]
     assumed = []
 
@@ -170,6 +256,7 @@ def main():
         "vaov": round(180 * pano.height / im.height, 2),
         "voffset": round(90 - 180 * (top + bottom) / 2 / im.height, 2),
         "assumedJoins": assumed,
+        "horizon": horizon,
         "linkedJoins": sum(1 for j in data["joins"] if j["linked"]),
     }, open(work / "pano.json", "w"))
     for f in layers + [blended]:

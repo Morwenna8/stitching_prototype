@@ -13,6 +13,11 @@ photos taken from that spot, and get back a stitched panorama pinned to the map.
     thin overlaps.
   - `build.py` aligns the photos with Hugin, places any photos that share nothing
     with their neighbours by estimate, then renders and blends the panorama.
+    The horizon comes from the tilt sensor reading that iPhones store in each photo.
+  - `depth.py` estimates the distance to the scene in every direction and marks
+    walkable ground, so objects can be placed on the real terrain.
+- **Placing objects** — `app/public/planner.js`. In the Look around view, click the
+  ground to place a placeholder object, drag to move it, and rotate it.
 
 Photos are assumed to be taken in order from one spot, turning to the right.
 
@@ -35,6 +40,15 @@ Photos are assumed to be taken in order from one spot, turning to the right.
    copy the `Hugin` folder from it to `tools/Hugin` in this project, so that
    `tools/Hugin/Hugin.app` and `tools/Hugin/tools_mac` exist. To use a copy elsewhere,
    set the `HUGIN` environment variable to that folder.
+
+4. **Depth model** (optional, about 100 MB, Apache 2.0). Lets placed objects follow the
+   real terrain; without it they sit on a flat plane.
+
+   ```
+   mkdir -p tools/models
+   curl -L -o tools/models/depth_anything_v2_small.onnx \
+     https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx
+   ```
 
 ## Run
 

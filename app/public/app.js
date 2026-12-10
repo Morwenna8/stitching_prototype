@@ -54,7 +54,9 @@
         el('img', { src: p.thumbUrl, alt: `Preview of ${title}` }));
       const open = el('button', { className: 'btn', type: 'button', textContent: 'Open panorama' });
       preview.onclick = open.onclick = () => openViewer(p);
-      box.append(preview, el('p', { className: 'meta', textContent: describe(p) }), el('div', { className: 'row' }, el('div', { className: 'actions' }, remove, edit), open));
+      const placed = (p.objects || []).length;
+      const note = describe(p) + (placed ? ` · ${placed} ${placed === 1 ? 'object' : 'objects'} placed` : '');
+      box.append(preview, el('p', { className: 'meta', textContent: note }), el('div', { className: 'row' }, el('div', { className: 'actions' }, remove, edit), open));
     } else if (p.status === 'failed') {
       box.append(
         el('p', { className: 'error', textContent: 'These photos could not be stitched.' }),
@@ -268,16 +270,19 @@
         tally.classList.toggle('bad', over);
         submit.disabled = over;
         submit.textContent = files.length ? 'Save and re-stitch' : 'Save';
+        warning.hidden = !(files.length && (p.objects || []).length);
         popup.update();
       },
     });
+    const warning = el('p', { className: 'meta error', hidden: true,
+      textContent: 'Re-stitching changes the panorama, so the objects placed in it will be removed.' });
     const photos = room > 0
       ? [el('div', { className: 'field' }, el('span', { textContent: `Add more photos (${p.photoCount} so far)` }), picker.drop), picker.thumbs]
       : [el('p', { className: 'meta', textContent: `This panorama already has the maximum of ${MAX} photos.` })];
     const form = el('form', { className: 'card' },
       el('h3', { textContent: 'Edit panorama' }),
       el('label', { className: 'field' }, el('span', { textContent: 'Name' }), title),
-      ...photos,
+      ...photos, warning,
       el('div', { className: 'row' }, tally, el('div', { className: 'actions' }, cancel, submit)), progress, message);
     guardClicks(form);
 
@@ -350,6 +355,7 @@
     };
     const options = {
       type: 'equirectangular', panorama: p.panoUrl, autoLoad: true, showFullscreenCtrl: false,
+      keyboardZoom: false,   // the viewer zooms on Shift and Ctrl, which fires on shortcuts like Cmd+Shift+4
       haov: v.haov, vaov: v.vaov, vOffset: v.voffset, pitch: v.voffset,
       minPitch: v.voffset - v.vaov / 2, maxPitch: v.voffset + v.vaov / 2,
       hfov: fit(), maxHfov: fit(), minHfov: 20, backgroundColor: [0.05, 0.07, 0.08],
@@ -358,7 +364,18 @@
     const pano = pannellum.viewer(holder, options);
     const onResize = () => pano.setHfovBounds([20, fit()]);
     window.addEventListener('resize', onResize);
-    return { destroy: () => { window.removeEventListener('resize', onResize); pano.destroy(); holder.remove(); } };
+    // Placing objects needs to know where the horizon is, which only stitched panoramas record.
+    const planner = p.view.type === 'sphere' ? Planner.attach({
+      holder, pano, view: { ...v, horizon: p.horizon }, ground: p.ground || null, objects: p.objects || [],
+      onChange: (objects) => {
+        p.objects = objects;
+        fetch(`/api/panoramas/${p.id}/objects`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ objects }) })
+          .then((res) => { if (!res.ok) throw new Error(); })
+          .catch(() => alert('Could not save the placed objects. Is the server still running?'));
+      },
+    }) : null;
+    window.__planner = planner;   // handle for automated tests
+    return { destroy: () => { window.removeEventListener('resize', onResize); if (planner) planner.destroy(); pano.destroy(); holder.remove(); } };
   }
 
   function showFlat(p) {

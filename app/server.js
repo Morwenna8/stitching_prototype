@@ -14,6 +14,7 @@ const { spawn } = require('child_process');
 const ROOT = path.resolve(__dirname, '..');
 const HUGIN = process.env.HUGIN || path.join(ROOT, 'tools/Hugin');
 const PYTHON = process.env.PYTHON || 'python3';
+const DEPTH_MODEL = process.env.DEPTH_MODEL || path.join(ROOT, 'tools/models/depth_anything_v2_small.onnx');
 const DATA = path.join(__dirname, 'data');
 const INCOMING = path.join(DATA, '_incoming');
 const INDEX = path.join(DATA, 'panoramas.json');
@@ -122,7 +123,22 @@ async function stitchWithHugin(p) {
   });
   if (build.code !== 0) return { ok: false, reason: lastLine(build.out) };
   const meta = JSON.parse(await fsp.readFile(path.join(work, 'pano.json'), 'utf8'));
-  return { ok: true, output: path.join(work, 'pano.jpg'), meta };
+
+  // Terrain map for placing objects. Optional: without the model, or if this step
+  // fails, the viewer falls back to a flat ground plane.
+  let ground = null;
+  if (fs.existsSync(DEPTH_MODEL)) {
+    await update(p, { stage: 'Mapping the ground' });
+    const depth = await exec(PYTHON, [path.join(pipeline, 'depth.py'), work, DEPTH_MODEL]);
+    if (depth.code === 0) {
+      const { width, height, tMin, tMax, cameraHeight } = JSON.parse(await fsp.readFile(path.join(work, 'ground.json'), 'utf8'));
+      await fsp.copyFile(path.join(work, 'ground.png'), path.join(dir, 'ground.png'));
+      ground = { width, height, tMin, tMax, cameraHeight };
+    } else {
+      console.warn(`Ground mapping failed for ${p.id}: ${lastLine(depth.out)}`);
+    }
+  }
+  return { ok: true, output: path.join(work, 'pano.jpg'), meta, ground };
 }
 
 async function stitch(p) {
@@ -139,11 +155,11 @@ async function stitch(p) {
   if (!hugin.ok) {
     return update(p, { status: 'failed', stage: null, error: hugin.reason || 'The photos could not be stitched.' });
   }
-  const { mode, haov, vaov, voffset, assumedJoins } = hugin.meta;
+  const { mode, haov, vaov, voffset, assumedJoins, horizon } = hugin.meta;
   const result = await publish(p, hugin.output, { type: 'sphere', haov, vaov, voffset });
   // The work folder holds full-size copies of every photo; only the result is kept.
   await fsp.rm(path.join(dirOf(p.id), 'work'), { recursive: true, force: true });
-  return update(p, { status: 'done', stage: null, method: 'hugin', mode, assumedJoins, ...result });
+  return update(p, { status: 'done', stage: null, method: 'hugin', mode, assumedJoins, horizon, ground: hugin.ground, ...result });
 }
 
 // One job at a time: matching and blending both use every core.
@@ -204,6 +220,7 @@ const publicView = ({ photoNames, ...p }) => ({
   ...p,
   panoUrl: p.status === 'done' ? `/files/${p.id}/pano.jpg?v=${p.rev || 1}` : null,
   thumbUrl: p.status === 'done' ? `/files/${p.id}/thumb.jpg?v=${p.rev || 1}` : null,
+  ground: p.status === 'done' && p.ground ? { ...p.ground, url: `/files/${p.id}/ground.png?v=${p.rev || 1}` } : null,
 });
 
 app.get('/api/config', (req, res) => res.json({ bounds: NYC, maxPhotos: MAX_PHOTOS }));
@@ -283,7 +300,8 @@ app.patch('/api/panoramas/:id', upload.array('photos', MAX_PHOTOS), async (req, 
     entries.push(...files.map((f) => ({ path: f.path, name: f.originalname })));
     p.photoNames = await storePhotos(p.id, entries);
     await fsp.rm(previous, { recursive: true, force: true });
-    for (const key of ['method', 'mode', 'assumedJoins', 'error', 'view', 'width', 'height']) delete p[key];
+    // Placed objects are tied to the old panorama's geometry, so they go too.
+    for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'ground', 'error', 'view', 'width', 'height', 'objects']) delete p[key];
     Object.assign(p, { photoCount: entries.length, status: 'queued', stage: 'Waiting to stitch', rev: (p.rev || 1) + 1 });
     await save();
     enqueue(p.id);
@@ -291,6 +309,36 @@ app.patch('/api/panoramas/:id', upload.array('photos', MAX_PHOTOS), async (req, 
     await save();
   }
   res.json(publicView(p));
+});
+
+// Stitch a panorama again from the photos it already has, for example after the
+// stitching pipeline has changed. Placed objects are kept.
+app.post('/api/panoramas/:id/restitch', async (req, res) => {
+  const p = panoramas.find((x) => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  if (p.status === 'queued' || p.status === 'stitching') return res.status(409).json({ error: 'Already stitching.' });
+  for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'ground', 'error', 'view', 'width', 'height']) delete p[key];
+  Object.assign(p, { status: 'queued', stage: 'Waiting to stitch', rev: (p.rev || 1) + 1 });
+  await save();
+  enqueue(p.id);
+  res.json(publicView(p));
+});
+
+// Replace the objects placed on the ground of a panorama. Positions are metres on the
+// ground plane relative to the camera; the catalogue of types lives in the client.
+app.put('/api/panoramas/:id/objects', express.json({ limit: '200kb' }), async (req, res) => {
+  const p = panoramas.find((x) => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  const list = req.body && req.body.objects;
+  const valid = Array.isArray(list) && list.length <= 300 && list.every((o) =>
+    o && typeof o.id === 'string' && o.id.length <= 20 && /^[a-z-]{1,40}$/.test(o.type) &&
+    [o.x, o.z, o.rot].every(Number.isFinite) && Math.abs(o.x) <= 300 && Math.abs(o.z) <= 300 &&
+    (o.y === undefined || (Number.isFinite(o.y) && Math.abs(o.y) <= 100)) &&
+    (o.k === undefined || (Number.isFinite(o.k) && o.k >= 0.05 && o.k <= 20)));
+  if (!valid) return res.status(400).json({ error: 'Invalid objects.' });
+  p.objects = list.map(({ id, type, x, y, z, rot, k }) => ({ id, type, x, y, z, rot, k }));
+  await save();
+  res.json({ ok: true, count: p.objects.length });
 });
 
 app.delete('/api/panoramas/:id', async (req, res) => {
@@ -332,5 +380,6 @@ for (const p of panoramas) {
 
 app.listen(PORT, '127.0.0.1', () => {
   console.log(`CityEdit panorama map: http://localhost:${PORT}`);
+  if (!fs.existsSync(DEPTH_MODEL)) console.warn(`Depth model not found at ${DEPTH_MODEL}. Objects will be placed on a flat plane; see README.md.`);
   if (!fs.existsSync(HUGIN)) console.warn(`Hugin not found at ${HUGIN}. Stitching will fail until it is installed; see README.md.`);
 });

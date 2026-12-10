@@ -7,6 +7,8 @@ right. Writes upright copies to <work_dir>/img and <work_dir>/matches.json
 holding control points for each adjacent pair (including last -> first).
 """
 import json
+import math
+import struct
 import sys
 from pathlib import Path
 
@@ -22,12 +24,46 @@ MAX_POINTS = 40    # control points written per join
 DEFAULT_FOCAL_35MM = 26.0  # phone main camera, used when EXIF has no focal length
 
 
+def phone_tilt(exif_ifd):
+    """Camera pitch and roll in degrees from the tilt sensor reading iPhones store.
+
+    The Apple maker note holds the gravity reading at the moment of capture
+    (tag 8, three signed rationals): x and y lie in the plane of the screen and
+    z runs along the lens. Pitch is positive when the camera looks upward; roll
+    is the lean of the upright photo. Returns None when the reading is missing.
+    """
+    note = exif_ifd.get(0x927C)
+    if not isinstance(note, bytes) or not note.startswith(b"Apple iOS") or len(note) < 16:
+        return None
+    try:
+        (count,) = struct.unpack(">H", note[14:16])
+        for i in range(count):
+            tag, kind, n, offset = struct.unpack(">HHII", note[16 + 12 * i:28 + 12 * i])
+            if tag == 8 and kind == 10 and n == 3:
+                parts = [struct.unpack(">ii", note[offset + 8 * k:offset + 8 * k + 8]) for k in range(3)]
+                ax, ay, az = (num / den for num, den in parts)
+                break
+        else:
+            return None
+    except (struct.error, ZeroDivisionError):
+        return None
+    g = math.sqrt(ax * ax + ay * ay + az * az)
+    if not 0.8 < g < 1.2:      # the phone was being moved; the reading is not just gravity
+        return None
+    # Roll: how far gravity leans away from the screen axis nearest to it.
+    ex, ey = (math.copysign(1, ax), 0) if abs(ax) > abs(ay) else (0, math.copysign(1, ay))
+    roll = math.degrees(math.atan2(ex * ay - ey * ax, ex * ax + ey * ay))
+    return {"pitch": round(math.degrees(math.asin(az / g)), 3), "roll": round(roll, 3)}
+
+
 def load_upright(src, dst):
     im = Image.open(src)
-    focal = im.getexif().get_ifd(0x8769).get(41989)  # FocalLengthIn35mmFilm
+    ifd = im.getexif().get_ifd(0x8769)
+    focal = ifd.get(41989)  # FocalLengthIn35mmFilm
+    tilt = phone_tilt(ifd)
     im = ImageOps.exif_transpose(im).convert("RGB")
     im.save(dst, quality=95)
-    return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2GRAY), focal
+    return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2GRAY), focal, tilt
 
 
 def match_strip(a, b, sift, strip):
@@ -77,11 +113,12 @@ def main():
     files = sorted(p for p in src.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".tif", ".tiff"))
     if len(files) < 2:
         sys.exit("Need at least two photos to stitch.")
-    grays, names, focal = [], [], None
+    grays, names, tilts, focal = [], [], [], None
     for i, f in enumerate(files):
         dst = work / "img" / f"{i:02d}.jpg"
-        gray, fl = load_upright(f, dst)
+        gray, fl, tilt = load_upright(f, dst)
         focal = focal or fl
+        tilts.append(tilt)
         grays.append(gray)
         names.append(str(dst))
     if len({g.shape for g in grays}) > 1:
@@ -105,7 +142,7 @@ def main():
     h, w = grays[0].shape
     json.dump({"images": names, "width": w, "height": h,
                "focal35": float(focal or DEFAULT_FOCAL_35MM), "focal_from_exif": bool(focal),
-               "joins": joins}, open(work / "matches.json", "w"))
+               "tilts": tilts, "joins": joins}, open(work / "matches.json", "w"))
 
 
 if __name__ == "__main__":

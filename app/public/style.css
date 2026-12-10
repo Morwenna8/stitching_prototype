@@ -149,6 +149,51 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 .icon-btn { width: 34px; height: 34px; border: 0; border-radius: 8px; background: transparent; color: #fff; font-size: 16px; cursor: pointer; }
 .icon-btn:hover { background: #2a333b; }
 
+/* ---------- ground planner ---------- */
+.planner-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+[data-cursor="ground"] .pnlm-ui, [data-cursor="ground"] .pnlm-dragfix { cursor: crosshair !important; }
+[data-cursor="pointer"] .pnlm-ui, [data-cursor="pointer"] .pnlm-dragfix { cursor: pointer !important; }
+[data-cursor="move"] .pnlm-ui, [data-cursor="move"] .pnlm-dragfix { cursor: move !important; }
+[data-cursor="rotate"] .pnlm-ui, [data-cursor="rotate"] .pnlm-dragfix { cursor: alias !important; }
+
+.planner-status {
+  position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 6; margin: 0;
+  padding: 6px 12px; border-radius: 999px; background: rgba(13, 17, 20, 0.78); color: #e9eef2;
+  font-size: 12px; white-space: nowrap; pointer-events: none;
+}
+
+.place-menu {
+  position: absolute; z-index: 8; width: 250px; max-height: calc(100% - 16px); overflow-y: auto;
+  padding: 10px; border-radius: var(--radius); background: var(--paper); color: var(--ink);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+.place-menu h3 { margin: 2px 4px 6px; font-size: 14px; }
+.place-menu h4 { margin: 8px 4px 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-soft); }
+.place-menu button {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px; border: 0; border-radius: 6px;
+  background: none; font: inherit; font-size: 13px; text-align: left; color: var(--ink); cursor: pointer;
+}
+.place-menu button:hover, .place-menu button:focus-visible { background: var(--wash); outline: none; }
+.place-menu button:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.place-menu i { flex: none; width: 12px; height: 12px; border-radius: 3px; }
+.place-menu span { flex: 1; }
+.place-menu small { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+
+.object-bar {
+  position: absolute; z-index: 7; display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 10px;
+  border-radius: 9px; background: rgba(13, 17, 20, 0.9); color: #fff; font-size: 12px; white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+.object-bar span { color: #a7b3bd; margin-right: 4px; font-variant-numeric: tabular-nums; }
+.object-bar button {
+  min-width: 30px; height: 28px; padding: 0 8px; border: 1px solid #3a454e; border-radius: 6px;
+  background: #222b32; color: #fff; font: inherit; cursor: pointer;
+}
+.object-bar button[aria-label^="Rotate"] { font-size: 17px; line-height: 1; }
+.object-bar button:hover { background: #303b44; }
+.object-bar button.danger:hover { background: var(--failed); border-color: var(--failed); }
+.object-bar button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+
 @media (max-width: 640px) {
   #hint { display: none; }
   .leaflet-popup-content { width: 250px !important; }
