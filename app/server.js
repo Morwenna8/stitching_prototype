@@ -15,6 +15,8 @@ const ROOT = path.resolve(__dirname, '..');
 const HUGIN = process.env.HUGIN || path.join(ROOT, 'tools/Hugin');
 const PYTHON = process.env.PYTHON || 'python3';
 const DEPTH_MODEL = process.env.DEPTH_MODEL || path.join(ROOT, 'tools/models/depth_anything_v2_small.onnx');
+// Optional: names what is in the picture, so objects can replace trees, bushes and benches.
+const SEGMENT_MODEL = process.env.SEGMENT_MODEL || path.join(ROOT, 'tools/models/segformer_b2_ade.onnx');
 const DATA = path.join(__dirname, 'data');
 const INCOMING = path.join(DATA, '_incoming');
 const INDEX = path.join(DATA, 'panoramas.json');
@@ -129,11 +131,12 @@ async function stitchWithHugin(p) {
   let ground = null;
   if (fs.existsSync(DEPTH_MODEL)) {
     await update(p, { stage: 'Mapping the ground' });
-    const depth = await exec(PYTHON, [path.join(pipeline, 'depth.py'), work, DEPTH_MODEL]);
+    const labels = fs.existsSync(SEGMENT_MODEL) ? [`--segment=${SEGMENT_MODEL}`] : [];
+    const depth = await exec(PYTHON, [path.join(pipeline, 'depth.py'), work, DEPTH_MODEL, ...labels]);
     if (depth.code === 0) {
-      const { width, height, tMin, tMax, cameraHeight } = JSON.parse(await fsp.readFile(path.join(work, 'ground.json'), 'utf8'));
+      const { width, height, tMin, tMax, cameraHeight, replaceable } = JSON.parse(await fsp.readFile(path.join(work, 'ground.json'), 'utf8'));
       await fsp.copyFile(path.join(work, 'ground.png'), path.join(dir, 'ground.png'));
-      ground = { width, height, tMin, tMax, cameraHeight };
+      ground = { width, height, tMin, tMax, cameraHeight, replaceable: !!replaceable };
     } else {
       console.warn(`Ground mapping failed for ${p.id}: ${lastLine(depth.out)}`);
     }
@@ -141,13 +144,15 @@ async function stitchWithHugin(p) {
   return { ok: true, output: path.join(work, 'pano.jpg'), meta, ground };
 }
 
-async function stitch(p) {
+async function stitch(p, started) {
+  // Recorded together with 'done', so the popup that announces the panorama has it.
+  const took = () => ({ stitchSeconds: Math.round((Date.now() - started) / 100) / 10 });
   const originals = path.join(dirOf(p.id), 'originals');
   const photos = (await fsp.readdir(originals)).sort().map((f) => path.join(originals, f));
 
   if (photos.length === 1) {
     const result = await publish(p, photos[0]);
-    return update(p, { status: 'done', stage: null, method: 'single', ...result });
+    return update(p, { status: 'done', stage: null, method: 'single', ...result, ...took() });
   }
 
   await update(p, { status: 'stitching', stage: 'Matching photos' });
@@ -159,7 +164,7 @@ async function stitch(p) {
   const result = await publish(p, hugin.output, { type: 'sphere', haov, vaov, voffset });
   // The work folder holds full-size copies of every photo; only the result is kept.
   await fsp.rm(path.join(dirOf(p.id), 'work'), { recursive: true, force: true });
-  return update(p, { status: 'done', stage: null, method: 'hugin', mode, assumedJoins, horizon, ground: hugin.ground, ...result });
+  return update(p, { status: 'done', stage: null, method: 'hugin', mode, assumedJoins, horizon, ground: hugin.ground, ...result, ...took() });
 }
 
 // One job at a time: matching and blending both use every core.
@@ -173,7 +178,8 @@ async function pump() {
     const p = panoramas.find((x) => x.id === id);
     if (!p) continue;
     try {
-      await stitch(p);
+      // How long the whole job took, from the first step to the finished panorama.
+      await stitch(p, Date.now());
     } catch (err) {
       console.error(err);
       await update(p, { status: 'failed', stage: null, error: 'Unexpected error while stitching.' });
@@ -334,9 +340,10 @@ app.put('/api/panoramas/:id/objects', express.json({ limit: '200kb' }), async (r
     o && typeof o.id === 'string' && o.id.length <= 20 && /^[a-z-]{1,40}$/.test(o.type) &&
     [o.x, o.z, o.rot].every(Number.isFinite) && Math.abs(o.x) <= 300 && Math.abs(o.z) <= 300 &&
     (o.y === undefined || (Number.isFinite(o.y) && Math.abs(o.y) <= 100)) &&
-    (o.k === undefined || (Number.isFinite(o.k) && o.k >= 0.05 && o.k <= 20)));
+    (o.k === undefined || (Number.isFinite(o.k) && o.k >= 0.05 && o.k <= 20)) &&
+    (o.len === undefined || (Number.isFinite(o.len) && o.len >= 0.1 && o.len <= 10)));
   if (!valid) return res.status(400).json({ error: 'Invalid objects.' });
-  p.objects = list.map(({ id, type, x, y, z, rot, k }) => ({ id, type, x, y, z, rot, k }));
+  p.objects = list.map(({ id, type, x, y, z, rot, k, len }) => ({ id, type, x, y, z, rot, k, len }));
   await save();
   res.json({ ok: true, count: p.objects.length });
 });

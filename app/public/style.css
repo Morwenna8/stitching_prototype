@@ -9,7 +9,7 @@
   --pending: #c77700;
   --failed: #b3261e;
   --radius: 10px;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: "Courier New", Courier, monospace;
   color: var(--ink);
 }
 
@@ -53,11 +53,14 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 @media (prefers-reduced-motion: reduce) { .pin { animation: none !important; } }
 
 /* ---------- popups ---------- */
+/* A popup placed below or beside its pin (see fitOnPage in app.js) needs no room under it for the pointer. */
+.leaflet-popup:not([data-side="above"])[data-side] { margin-bottom: 0; }
 .leaflet-popup-content-wrapper { border-radius: var(--radius); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22); }
 .leaflet-popup-content { margin: 14px; width: 300px !important; font-size: 13px; line-height: 1.45; }
 .card h3 { margin: 0 0 4px; font-size: 15px; }
 .card p { margin: 0 0 10px; color: var(--ink-soft); }
 .card .meta { font-size: 12px; margin-bottom: 10px; }
+.card .took { font-size: 10px; margin: -5px 0 6px; color: var(--ink-soft); }
 .card .error { color: var(--failed); }
 
 .guidance { position: relative; }
@@ -143,9 +146,19 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 .viewer-stage > div { position: absolute; inset: 0; }
 .viewer-stage .leaflet-container { background: #0d1114; cursor: grab; }
 
-.segmented { display: flex; border: 1px solid #3a454e; border-radius: 8px; overflow: hidden; }
-.segmented button { padding: 6px 12px; font: inherit; font-size: 13px; border: 0; background: transparent; color: #c9d2d9; cursor: pointer; }
-.segmented button[aria-pressed="true"] { background: #e9eef2; color: var(--ink); font-weight: 600; }
+.segmented { position: relative; display: flex; border: 1px solid #3a454e; border-radius: 8px; overflow: hidden; }
+.segmented button { position: relative; padding: 6px 12px; font: inherit; font-size: 13px; border: 0; background: transparent; color: #c9d2d9; cursor: pointer; transition: color 0.2s; }
+.segmented button[aria-pressed="true"] { color: var(--ink); font-weight: 600; }
+/* The white marker behind the chosen mode. It slides across when the mode changes.
+   Position and width are both set through transform, which the browser can animate
+   smoothly even while the page is busy building the new view. */
+.segmented .thumb {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 100px; background: #e9eef2;
+  transform-origin: left center; transform: scaleX(0); will-change: transform;
+  transition: transform 0.3s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+.segmented.still .thumb { transition: none; }
+@media (prefers-reduced-motion: reduce) { .segmented .thumb { transition: none; } }
 .icon-btn { width: 34px; height: 34px; border: 0; border-radius: 8px; background: transparent; color: #fff; font-size: 16px; cursor: pointer; }
 .icon-btn:hover { background: #2a333b; }
 
@@ -179,8 +192,9 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 .place-menu span { flex: 1; }
 .place-menu small { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 
+/* Controls for the selected object: fixed in the top right corner of the view. */
 .object-bar {
-  position: absolute; z-index: 7; display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 10px;
+  position: absolute; top: 10px; right: 10px; z-index: 7; display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 10px;
   border-radius: 9px; background: rgba(13, 17, 20, 0.9); color: #fff; font-size: 12px; white-space: nowrap;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
 }
@@ -189,6 +203,10 @@ body { display: flex; flex-direction: column; background: var(--wash); }
   min-width: 30px; height: 28px; padding: 0 8px; border: 1px solid #3a454e; border-radius: 6px;
   background: #222b32; color: #fff; font: inherit; cursor: pointer;
 }
+.object-bar .sizer { display: flex; align-items: center; gap: 6px; margin: 0 4px; color: #a7b3bd; }
+.object-bar .sizer small { font-size: 11px; }
+.object-bar .sizer .long { min-width: 62px; margin: 0; }
+.object-bar .sizer input { width: 110px; margin: 0; accent-color: #fff; cursor: pointer; }
 .object-bar button[aria-label^="Rotate"] { font-size: 17px; line-height: 1; }
 .object-bar button:hover { background: #303b44; }
 .object-bar button.danger:hover { background: var(--failed); border-color: var(--failed); }
@@ -198,3 +216,6 @@ body { display: flex; flex-direction: column; background: var(--wash); }
   #hint { display: none; }
   .leaflet-popup-content { width: 250px !important; }
 }
+
+/* The panorama viewer sets its own font; use the app font there too (object bar, menus, loading box). */
+.viewer-stage .pnlm-container { font-family: inherit; }

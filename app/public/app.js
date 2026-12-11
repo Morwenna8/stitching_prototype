@@ -5,13 +5,128 @@
   const b = config.bounds;
   const bounds = L.latLngBounds([b.south, b.west], [b.north, b.east]);
 
-  const map = L.map('map', { maxBounds: bounds, maxBoundsViscosity: 1, minZoom: 10, zoomControl: false })
+  const map = L.map('map', {
+    maxBounds: bounds, maxBoundsViscosity: 1, minZoom: 10, zoomControl: false,
+    doubleClickZoom: false,     // two quick clicks no longer zoom in
+    // Scroll zoom is handled by smoothWheelZoom below, which glides to any zoom level,
+    // so Leaflet's own stepped version is off and zoom levels are not snapped to a grid.
+    scrollWheelZoom: false, zoomSnap: 0,
+  })
     .setView([40.7306, -73.9866], 12);
   L.control.zoom({ position: 'bottomright' }).addTo(map);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+
+  // Continuous scroll zoom. Each wheel or trackpad movement shifts a target zoom level,
+  // and the map eases toward it a little every frame, keeping the spot under the
+  // pointer fixed. Leaflet's built-in wheel zoom instead waits, then animates to the
+  // next step, which is what made it feel snappy. (Uses Leaflet's internal _move calls,
+  // as its own pinch zoom does, to change the view without ending the gesture.)
+  (function smoothWheelZoom() {
+    const PX_PER_LEVEL = 150;   // scroll distance for one zoom level; higher = slower
+    const EASE = 0.22;          // share of the remaining distance covered each frame
+    let goal = null, frame = null, pointer = null, under = null;
+    const step = () => {
+      const zoom = map.getZoom();
+      const done = Math.abs(goal - zoom) < 0.003;
+      const next = done ? goal : zoom + (goal - zoom) * EASE;
+      // Centre that keeps the same place under the pointer at the new zoom.
+      const fromCentre = pointer.subtract(map.getSize().divideBy(2));
+      map._move(map.unproject(map.project(under, next).subtract(fromCentre), next), next);
+      if (done) { frame = null; goal = null; delete map._getNewPixelOrigin; map._moveEnd(true); } else frame = requestAnimationFrame(step);
+    };
+    map.getContainer().addEventListener('wheel', (e) => {
+      if (e.target.closest('.leaflet-popup, .leaflet-control')) return;
+      e.preventDefault();
+      if (goal === null) { map._stop(); map._moveStart(true, false); goal = map.getZoom(); map._getNewPixelOrigin = exactOrigin; }
+      goal = Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), goal + L.DomEvent.getWheelDelta(e) / PX_PER_LEVEL));
+      pointer = map.mouseEventToContainerPoint(e);
+      under = map.containerPointToLatLng(pointer);
+      if (!frame) frame = requestAnimationFrame(step);
+    }, { passive: false });
+  })();
+  const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
+
+  // Leaflet rounds positions to whole pixels in three places: where the map's origin
+  // is, where each sheet of tiles goes, and where each pin goes. During a continuous
+  // zoom the three round differently from frame to frame, so pins wobbled by a pixel
+  // or two against the streets. These overrides keep the exact positions instead.
+  tiles._setZoomTransform = function (level, center, zoom) {
+    const scale = this._map.getZoomScale(zoom, level.zoom);
+    L.DomUtil.setTransform(level.el, level.origin.multiplyBy(scale).subtract(this._map._getNewPixelOrigin(center, zoom)), scale);
+  };
+  const exactOrigin = function (center, zoom) {
+    return this.project(center, zoom)._subtract(this.getSize()._divideBy(2))._add(this._getMapPanePos());
+  };
+  // For every pin: place it at its exact spot, not the nearest whole pixel.
+  const steady = (marker) => {
+    marker.update = function () {
+      if (this._icon && this._map) this._setPos(this._map.project(this._latlng)._subtract(this._map.getPixelOrigin()));   // latLngToLayerPoint would round
+      return this;
+    };
+    return marker;
+  };
+
+  // ---------- popup placement ----------
+  // A popup normally opens above its pin. Where there is no room for it there (the pin
+  // is near the top of the map), it opens below the pin instead, and failing that to
+  // the right or left. Above or below, it also slides sideways to stay on the page.
+  // Leaflet places a popup by its `offset` option, so the side is chosen by rewriting
+  // that offset each time Leaflet is about to position the popup.
+  const openPopups = new Set();
+  function fitOnPage(popup) {
+    const base = L.point(popup.options.offset);   // the offset it was created with
+    const position = popup._updatePosition;
+    popup._updatePosition = function () {
+      const box = this._container, wrap = this._wrapper;
+      if (this._map && box && wrap) {
+        const EDGE = 8, TIP = 20, GAP = TIP + 3;   // the pointer is TIP long and stops just short of the pin's centre
+        const clamp = (v, lo, hi) => (hi < lo ? v : Math.max(lo, Math.min(hi, v)));
+        const anchor = this._getAnchor(), size = map.getSize();
+        const pt = map.latLngToContainerPoint(this._latlng);
+        const w = box.offsetWidth, h = wrap.offsetHeight;
+        let side = 'above';
+        if (pt.y + anchor.y + base.y - TIP - h < EDGE) {
+          if (pt.y + GAP + h <= size.y - EDGE) side = 'below';
+          else if (pt.x + GAP + w <= size.x - EDGE) side = 'right';
+          else if (pt.x - GAP - w >= EDGE) side = 'left';
+        }
+        let x = base.x, y = base.y, slide = 0, boxTop = 0;
+        if (side === 'above' || side === 'below') {
+          const left = pt.x + anchor.x + x - w / 2;
+          slide = clamp(left, EDGE, size.x - EDGE - w) - left;
+          x += slide;
+          if (side === 'below') y = GAP + h - anchor.y;
+        } else {
+          x = (side === 'right' ? GAP + w / 2 : -GAP - w / 2) - anchor.x;
+          boxTop = clamp(pt.y - h / 2, EDGE, size.y - EDGE - h);
+          y = boxTop + h - pt.y - anchor.y;
+        }
+        this.options.offset = L.point(Math.round(x), Math.round(y));
+        box.dataset.side = side;
+        // The little pointer always points at the pin: on the popup's bottom edge when it
+        // is above, its top edge when below, and its near edge when beside. Leaflet draws
+        // it pointing down, so on the other sides it is moved and turned. It stays on the
+        // pin when the popup has slid along the page edge.
+        const tip = this._tipContainer.style;
+        const along = `${-20 - clamp(slide, -(w / 2 - 28), w / 2 - 28)}px`;
+        const down = `${Math.round(clamp(pt.y - boxTop, 24, h - 24)) - TIP / 2}px`;
+        Object.assign(tip, {
+          above: { top: '', left: '', right: '', marginLeft: along, marginTop: '', transform: '' },
+          below: { top: `${1 - TIP}px`, left: '', right: '', marginLeft: along, marginTop: '0', transform: 'rotate(180deg)' },
+          right: { top: down, left: `${1 - TIP - 10}px`, right: '', marginLeft: '0', marginTop: '0', transform: 'rotate(90deg)' },
+          left: { top: down, left: 'auto', right: `${1 - TIP - 10}px`, marginLeft: '0', marginTop: '0', transform: 'rotate(-90deg)' },
+        }[side]);
+      }
+      position.call(this);
+    };
+    popup.on('add', () => openPopups.add(popup));
+    popup.on('remove', () => openPopups.delete(popup));
+    return popup;
+  }
+  // Moving or resizing the map changes how much room there is around an open popup.
+  map.on('moveend zoomend resize', () => openPopups.forEach((popup) => popup._updatePosition()));
 
   const pinIcon = (state) => L.divIcon({ className: '', html: `<div class="pin ${state}"></div>`, iconSize: [22, 22], iconAnchor: [11, 11], popupAnchor: [0, -10] });
   const el = (tag, props = {}, ...children) => {
@@ -30,6 +145,12 @@
     const n = (p.assumedJoins || []).length;
     const base = `Stitched from ${p.photoCount} photos`;
     return n ? `${base}. ${n} ${n === 1 ? 'join' : 'joins'} had no overlap and ${n === 1 ? 'was' : 'were'} placed by estimate.` : base;
+  }
+
+  // 8.4 -> "8 s", 75 -> "1 min 15 s".
+  function duration(seconds) {
+    const s = Math.max(1, Math.round(seconds));
+    return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
   }
 
   function card(p, popup) {
@@ -55,8 +176,12 @@
       const open = el('button', { className: 'btn', type: 'button', textContent: 'Open panorama' });
       preview.onclick = open.onclick = () => openViewer(p);
       const placed = (p.objects || []).length;
-      const note = describe(p) + (placed ? ` · ${placed} ${placed === 1 ? 'object' : 'objects'} placed` : '');
-      box.append(preview, el('p', { className: 'meta', textContent: note }), el('div', { className: 'row' }, el('div', { className: 'actions' }, remove, edit), open));
+      const note = el('p', { className: 'meta', textContent: describe(p) });
+      if (placed) note.append(el('br'), `${placed} ${placed === 1 ? 'object' : 'objects'} placed`);
+      box.append(preview);
+      // Panoramas stitched before timing was recorded have no duration to show.
+      if (p.stitchSeconds > 0) box.append(el('p', { className: 'took', textContent: `Stitched in ${duration(p.stitchSeconds)}` }));
+      box.append(note, el('div', { className: 'row' }, el('div', { className: 'actions' }, remove, edit), open));
     } else if (p.status === 'failed') {
       box.append(
         el('p', { className: 'error', textContent: 'These photos could not be stitched.' }),
@@ -79,8 +204,9 @@
       if (entry && entry.signature === signature) continue;
       const wasOpen = entry && entry.marker.isPopupOpen();
       if (entry) entry.marker.remove();
-      const marker = L.marker([p.lat, p.lng], { icon: pinIcon(p.status), title: p.title || 'Panorama', keyboard: true }).addTo(map);
-      marker.bindPopup('', { closeButton: true, minWidth: 300 });
+      const marker = steady(L.marker([p.lat, p.lng], { icon: pinIcon(p.status), title: p.title || 'Panorama', keyboard: true })).addTo(map);
+      marker.bindPopup('', { closeButton: true, minWidth: 300, autoPan: false });
+      fitOnPage(marker.getPopup());
       // Rebuild on every open so a half-finished edit never lingers.
       marker.on('popupopen', (e) => e.popup.setContent(card(p, e.popup)));
       markers.set(p.id, { marker, signature });
@@ -320,12 +446,19 @@
     d.popup.remove();
   }
 
+  // A click on the map while a popup is showing (a panorama's card or the new-panorama
+  // form) only closes it. A new pin is offered only when nothing was open. Leaflet closes
+  // a pin's popup just before it reports the click, so whether one was open is noted at
+  // 'preclick', which comes first.
+  let popupWasOpen = false;
+  map.on('preclick', () => { popupWasOpen = !!draft || !!(map._popup && map._popup.isOpen()); });
   map.on('click', (e) => {
     discardDraft();
     map.closePopup();
+    if (popupWasOpen) { popupWasOpen = false; return; }
     if (!bounds.contains(e.latlng)) return;
-    const marker = L.marker(e.latlng, { icon: pinIcon('draft'), interactive: false }).addTo(map);
-    const popup = L.popup({ closeOnClick: false, autoClose: false, offset: [0, -10], minWidth: 300 }).setLatLng(e.latlng);
+    const marker = steady(L.marker(e.latlng, { icon: pinIcon('draft'), interactive: false })).addTo(map);
+    const popup = fitOnPage(L.popup({ closeOnClick: false, autoClose: false, autoPan: false, offset: [0, -10], minWidth: 300 }).setLatLng(e.latlng));
     draft = { marker, popup };
     popup.setContent(uploadForm(e.latlng)).openOn(map);
     popup.on('remove', () => { if (draft && draft.popup === popup) discardDraft(); });
@@ -337,7 +470,10 @@
   const stage = document.getElementById('viewer-stage');
   const modeSphere = document.getElementById('mode-sphere');
   const modeFlat = document.getElementById('mode-flat');
-  let active = null; // { destroy }
+  // The views built for the open panorama: { sphere, flat }, each { show, hide, destroy }.
+  // A view is built the first time its mode is chosen and then kept, hidden, while the
+  // other one is showing, so switching back is instant. Both go when the viewer closes.
+  let views = {};
   let current = null;
   let returnFocus = null;
 
@@ -356,6 +492,7 @@
     const options = {
       type: 'equirectangular', panorama: p.panoUrl, autoLoad: true, showFullscreenCtrl: false,
       keyboardZoom: false,   // the viewer zooms on Shift and Ctrl, which fires on shortcuts like Cmd+Shift+4
+      doubleClickZoom: false, // two quick clicks, common when placing or selecting objects, used to zoom in
       haov: v.haov, vaov: v.vaov, vOffset: v.voffset, pitch: v.voffset,
       minPitch: v.voffset - v.vaov / 2, maxPitch: v.voffset + v.vaov / 2,
       hfov: fit(), maxHfov: fit(), minHfov: 20, backgroundColor: [0.05, 0.07, 0.08],
@@ -375,7 +512,12 @@
       },
     }) : null;
     window.__planner = planner;   // handle for automated tests
-    return { destroy: () => { window.removeEventListener('resize', onResize); if (planner) planner.destroy(); pano.destroy(); holder.remove(); } };
+    return {
+      hide: () => { holder.hidden = true; },
+      // The window may have been resized while this view was hidden.
+      show: () => { holder.hidden = false; pano.resize(); onResize(); },
+      destroy: () => { window.removeEventListener('resize', onResize); if (planner) planner.destroy(); pano.destroy(); holder.remove(); },
+    };
   }
 
   function showFlat(p) {
@@ -386,14 +528,31 @@
     L.imageOverlay(p.panoUrl, box).addTo(flat);
     flat.fitBounds(box);
     flat.setMinZoom(flat.getZoom() - 0.5);
-    return { destroy: () => { flat.remove(); holder.remove(); } };
+    return {
+      hide: () => { holder.hidden = true; },
+      show: () => { holder.hidden = false; flat.invalidateSize(); },
+      destroy: () => { flat.remove(); holder.remove(); },
+    };
   }
 
-  function setMode(mode) {
-    if (active) active.destroy();
-    active = mode === 'sphere' ? showSphere(current) : showFlat(current);
+  // slide: whether the white marker glides to the chosen button or is simply put there.
+  function setMode(mode, slide = true) {
     modeSphere.setAttribute('aria-pressed', String(mode === 'sphere'));
     modeFlat.setAttribute('aria-pressed', String(mode === 'flat'));
+    const chosen = mode === 'sphere' ? modeSphere : modeFlat;
+    const group = chosen.parentElement, thumb = group.querySelector('.thumb');
+    group.classList.toggle('still', !slide);
+    thumb.style.transform = `translateX(${chosen.offsetLeft}px) scaleX(${chosen.offsetWidth / 100})`;
+    if (!slide) { thumb.getBoundingClientRect(); group.classList.remove('still'); }
+    // Swap the view on the next frame, so the marker starts moving before the work of
+    // building the new view holds up the page.
+    const swap = () => {
+      for (const [name, view] of Object.entries(views)) if (name !== mode) view.hide();
+      if (views[mode]) views[mode].show();
+      else views[mode] = mode === 'sphere' ? showSphere(current) : showFlat(current);
+    };
+    if (slide) requestAnimationFrame(() => requestAnimationFrame(() => { if (!viewer.hidden) swap(); }));
+    else swap();
   }
 
   function openViewer(p) {
@@ -402,14 +561,14 @@
     document.getElementById('viewer-title').textContent = p.title || 'Untitled panorama';
     document.getElementById('viewer-note').textContent = describe(p);
     viewer.hidden = false;
-    setMode(p.view.type === 'sphere' ? 'sphere' : 'flat');
+    setMode(p.view.type === 'sphere' ? 'sphere' : 'flat', false);
     document.getElementById('viewer-close').focus();
   }
 
   function closeViewer() {
     if (viewer.hidden) return;
-    if (active) active.destroy();
-    active = null;
+    Object.values(views).forEach((view) => view.destroy());
+    views = {};
     viewer.hidden = true;
     if (returnFocus) returnFocus.focus();
   }

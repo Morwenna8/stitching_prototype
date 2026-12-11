@@ -10,7 +10,7 @@
  * keeps their real-world size at any distance.
  *
  * Coordinates are metres from the camera: x east, y up, z north, where "north" is yaw 0
- * of the panorama. An object is { id, type, x, y, z, rot, k }: (x, y, z) is the centre of
+ * of the panorama. An object is { id, type, x, y, z, rot, k, len }: (x, y, z) is the centre of
  * its base and rot is in degrees, 0 = facing yaw 0. k is the person's own correction to
  * the estimated distance at that spot (1 = as estimated, 0.5 = half as far): far-away
  * ground is where the estimate is weakest, so they can pull an object closer or push it
@@ -23,7 +23,8 @@ window.Planner = (function () {
   const RAD = Math.PI / 180;
 
   // Placeholder shapes. Each part is a box: w (across), d (front to back), h (tall),
-  // optionally offset by dx / dz and lifted by y. Sizes in metres.
+  // optionally offset by dx / dz and lifted by y. Sizes in metres. `stretch` names the
+  // axis ('w' or 'd') along which the object can be made longer or shorter.
   const CATEGORIES = [
     { name: 'Seating', color: [201, 120, 40], items: [
       { type: 'bench', name: 'Bench', parts: [{ w: 1.8, d: 0.55, h: 0.45 }, { w: 1.8, d: 0.1, h: 0.85, dz: -0.28 }] },
@@ -40,7 +41,7 @@ window.Planner = (function () {
       { type: 'dog-run', name: 'Dog run', parts: [{ w: 10, d: 0.08, h: 1.2, dz: 3 }, { w: 10, d: 0.08, h: 1.2, dz: -3 }, { w: 0.08, d: 6, h: 1.2, dx: 5 }, { w: 0.08, d: 6, h: 1.2, dx: -5 }] },
     ] },
     { name: 'Getting around', color: [30, 120, 210], items: [
-      { type: 'bike-path', name: 'Bike path', parts: [{ w: 2, d: 12, h: 0.03 }] },
+      { type: 'bike-path', name: 'Bike path', stretch: 'd', parts: [{ w: 2, d: 12, h: 0.03 }] },
       { type: 'bike-rack', name: 'Bike rack', parts: [{ w: 2, d: 0.6, h: 0.9 }] },
       { type: 'bus-shelter', name: 'Bus shelter', parts: [{ w: 4, d: 0.1, h: 2.4, dz: -0.7 }, { w: 4, d: 1.5, h: 0.12, y: 2.4 }] },
     ] },
@@ -62,6 +63,23 @@ window.Planner = (function () {
       CATALOG[item.type] = { ...item, color: cat.color, bounds: { x0, x1, z0, z1, top } };
     }
   }
+
+  // An object's parts and footprint at its own length. obj.len multiplies the size
+  // along the type's stretch axis (1 = as listed); other types ignore it.
+  function shapeOf(obj) {
+    const item = CATALOG[obj.type];
+    const f = item.stretch && obj.len > 0 ? obj.len : 1;
+    if (f === 1) return item;
+    const b = item.bounds;
+    if (item.stretch === 'd') {
+      return { parts: item.parts.map((p) => ({ ...p, d: p.d * f, dz: (p.dz || 0) * f })), bounds: { ...b, z0: b.z0 * f, z1: b.z1 * f } };
+    }
+    return { parts: item.parts.map((p) => ({ ...p, w: p.w * f, dx: (p.dx || 0) * f })), bounds: { ...b, x0: b.x0 * f, x1: b.x1 * f } };
+  }
+  const lengthOf = (obj) => {
+    const b = shapeOf(obj).bounds;
+    return CATALOG[obj.type].stretch === 'd' ? b.z1 - b.z0 : b.x1 - b.x0;
+  };
 
   const el = (tag, props = {}, ...children) => {
     const node = Object.assign(document.createElement(tag), props);
@@ -108,7 +126,9 @@ window.Planner = (function () {
     return Math.hypot(x, z) <= MAX_DISTANCE ? { x, y: -CAMERA_HEIGHT, z } : null;
   }
 
-  // Terrain map: an image whose red+green hold log distance and blue marks ground.
+  // Terrain map: an image whose red+green hold log distance to the ground. Blue is 255
+  // on visible ground and 128 where the ground is hidden by something an object may take
+  // the place of (a tree, a bush, a bench); the distance there is to that hidden ground.
   function loadTerrain(ground, view) {
     return new Promise((resolve) => {
       const img = new Image();
@@ -124,7 +144,7 @@ window.Planner = (function () {
         const lo = Math.log(ground.tMin), span = Math.log(ground.tMax) - lo;
         for (let i = 0; i < n; i++) {
           dist[i] = Math.exp(lo + ((px[4 * i] * 256 + px[4 * i + 1]) / 65535) * span);
-          isGround[i] = px[4 * i + 2] > 127 ? 1 : 0;
+          isGround[i] = px[4 * i + 2] > 64 ? 1 : 0;
         }
         resolve({ w: c.width, h: c.height, dist, isGround, full: view.haov >= 359.5,
           haov: view.haov, vaov: view.vaov, top: view.voffset + view.vaov / 2 });
@@ -151,8 +171,17 @@ window.Planner = (function () {
       const i = cell(iu, iv);
       if (terrain.isGround[i]) { sum += w * Math.log(terrain.dist[i]); weight += w; }
     }
-    return weight > 0 ? Math.exp(sum / weight) : null;
+    return weight > 0 ? temper(Math.exp(sum / weight)) : null;
   }
+
+  // The terrain map's distances run long far from the camera: near the horizon a small
+  // error in the ground's angle becomes a large error in distance, and objects placed
+  // there came out about half the size they should be. Beyond FAR_START metres the
+  // distance is therefore pulled in, so objects shrink more slowly as they move away
+  // (20 m becomes 16 m, 55 m becomes 33 m, 150 m becomes 67 m). Nearer ground, where
+  // the map is reliable, is left as it is.
+  const FAR_START = 10, FAR_POWER = 0.7;
+  const temper = (t) => (t <= FAR_START ? t : FAR_START * (t / FAR_START) ** FAR_POWER);
 
   // Project a world-space polygon to the screen, clipped to in front of the camera.
   function projectPolygon(cam, points) {
@@ -170,15 +199,28 @@ window.Planner = (function () {
   }
 
   // Object-local offset (lx across, lz front-back, y above its base) -> world position.
+  // Far objects lean very slightly toward the camera: the far edge lifts and the top
+  // tips forward, about its base, so a little more of the top shows. Seen almost
+  // edge-on, a perfectly level object looks flatter than the ground around it in the
+  // photo. The lean grows with distance (TILT_PER_M degrees per metre) up to TILT_MAX.
+  const TILT_PER_M = 0.08, TILT_MAX = 5;
   function place(obj, lx, lz, y = 0) {
     const s = Math.sin(obj.rot * RAD), c = Math.cos(obj.rot * RAD);
-    return [obj.x + lx * c + lz * s, obj.y + y, obj.z - lx * s + lz * c];
+    const ox = lx * c + lz * s, oz = -lx * s + lz * c;
+    const flat = Math.hypot(obj.x, obj.z);
+    const tilt = Math.min(TILT_MAX, TILT_PER_M * flat) * RAD;
+    if (flat < 1e-6 || tilt === 0) return [obj.x + ox, obj.y + y, obj.z + oz];
+    // Turn the offset about the level axis that lies across the line of sight.
+    const ux = obj.x / flat, uz = obj.z / flat;
+    const along = ox * ux + oz * uz;
+    const shift = along * Math.cos(tilt) - y * Math.sin(tilt) - along;
+    return [obj.x + ox + shift * ux, obj.y + y * Math.cos(tilt) + along * Math.sin(tilt), obj.z + oz + shift * uz];
   }
 
   // The faces of an object's boxes in world space, each with a shade and a depth.
   function facesOf(obj) {
     const faces = [];
-    for (const part of CATALOG[obj.type].parts) {
+    for (const part of shapeOf(obj).parts) {
       const dx = part.dx || 0, dz = part.dz || 0, y0 = part.y || 0, y1 = y0 + part.h;
       const corner = (ix, iz, y) => place(obj, dx + (ix * part.w) / 2, dz + (iz * part.d) / 2, y);
       const ring = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
@@ -197,13 +239,13 @@ window.Planner = (function () {
   }
 
   function footprint(obj, margin = 0) {
-    const b = CATALOG[obj.type].bounds;
+    const b = shapeOf(obj).bounds;
     return [[b.x0 - margin, b.z0 - margin], [b.x1 + margin, b.z0 - margin], [b.x1 + margin, b.z1 + margin], [b.x0 - margin, b.z1 + margin]]
       .map(([lx, lz]) => place(obj, lx, lz, 0.01));
   }
 
   // The rotate handle sits on the ground just in front of the object.
-  const handlePoint = (obj) => place(obj, 0, CATALOG[obj.type].bounds.z1 + 0.8, 0.01);
+  const handlePoint = (obj) => place(obj, 0, shapeOf(obj).bounds.z1 + 0.8, 0.01);
 
   // Radius of the rotate handle in pixels. It shrinks with the object's apparent size
   // (0.2 m on the ground, between 3 and 8 px) so that it does not cover a distant object.
@@ -214,7 +256,7 @@ window.Planner = (function () {
   // shrinks to almost nothing, so the handle is pushed out along the same screen
   // direction until there is a clear gap. Returns null when it is behind the camera.
   function handleOnScreen(cam, obj) {
-    const a = toCamera(cam, place(obj, 0, CATALOG[obj.type].bounds.z1, 0.01));
+    const a = toCamera(cam, place(obj, 0, shapeOf(obj).bounds.z1, 0.01));
     const b = toCamera(cam, handlePoint(obj));
     if (a[2] <= NEAR || b[2] <= NEAR) return null;
     const from = toScreen(cam, a);
@@ -242,7 +284,7 @@ window.Planner = (function () {
   function attach({ holder, pano, view, ground, objects, onChange }) {
     const state = {
       // Objects saved before terrain maps existed have no height: they sit on the flat plane.
-      objects: objects.filter((o) => CATALOG[o.type]).map((o) => ({ ...o, y: Number.isFinite(o.y) ? o.y : -CAMERA_HEIGHT, k: o.k > 0 ? o.k : 1 })),
+      objects: objects.filter((o) => CATALOG[o.type]).map((o) => ({ ...o, y: Number.isFinite(o.y) ? o.y : -CAMERA_HEIGHT, k: o.k > 0 ? o.k : 1, len: o.len > 0 ? o.len : 1 })),
       selected: null,   // object id
       hover: null,      // { kind: 'object', id } | { kind: 'handle' } | { kind: 'ground', x, y, z }
       drag: null,       // { kind: 'move', dx, dy } (screen offset to the object's base) | { kind: 'rotate' }
@@ -275,6 +317,8 @@ window.Planner = (function () {
     }
 
     // The ground point seen at a screen position, or null where there is no ground.
+    // The terrain map carries the ground on underneath trees, bushes and benches, so an
+    // object moves across them as it does over open ground.
     function surfaceAt(cam, sx, sy) {
       if (!state.terrain) return groundAt(cam, sx, sy, minPitch);
       const d = rayAt(cam, sx, sy);
@@ -327,7 +371,7 @@ window.Planner = (function () {
       if (saveTimer === null) return;
       clearTimeout(saveTimer);
       saveTimer = null;
-      onChange(state.objects.map(({ id, type, x, y, z, rot, k }) => ({ id, type, x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3), rot: +rot.toFixed(1), k: +k.toFixed(4) })));
+      onChange(state.objects.map(({ id, type, x, y, z, rot, k, len }) => ({ id, type, x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3), rot: +rot.toFixed(1), k: +k.toFixed(4), len: +len.toFixed(4) })));
     };
     const changed = () => {
       clearTimeout(saveTimer);
@@ -336,9 +380,10 @@ window.Planner = (function () {
     };
     function updateStatus() {
       const n = state.objects.length;
+      const where = ground && ground.replaceable ? 'the ground, including where a tree, bush or bench stands,' : 'the ground';
       status.textContent = n
-        ? `${n} ${n === 1 ? 'object' : 'objects'} placed. Click the ground to add another, or click an object to move it.`
-        : 'Click the ground to place an object.';
+        ? `${n} ${n === 1 ? 'object' : 'objects'} placed. Click ${where} to add another, or click an object to move it.`
+        : `Click ${where} to place an object.`;
       if (view.horizon === 'estimate') status.textContent += ' The horizon here is estimated, so sizes are approximate.';
     }
 
@@ -394,7 +439,7 @@ window.Planner = (function () {
         const cos = (o.x * point.x + o.y * point.y + o.z * point.z) / (Math.hypot(o.x, o.y, o.z) * len);
         if (o.k !== 1 && cos > closest) { closest = cos; k = o.k; }
       }
-      const obj = { id: Math.random().toString(36).slice(2, 10), type, x: point.x * k, y: point.y * k, z: point.z * k, rot, k };
+      const obj = { id: Math.random().toString(36).slice(2, 10), type, x: point.x * k, y: point.y * k, z: point.z * k, rot, k, len: 1 };
       state.objects.push(obj);
       closeMenu();
       state.selected = obj.id;
@@ -403,6 +448,16 @@ window.Planner = (function () {
     }
 
     // ----- selected-object toolbar -----
+
+    // The name shown for an object. When the panorama holds several of the same type
+    // they are numbered in the order they were placed: "Bench 1", "Bench 2".
+    function titleOf(obj) {
+      const same = state.objects.filter((o) => o.type === obj.type);
+      const name = CATALOG[obj.type].name;
+      return same.length > 1 ? `${name} ${same.indexOf(obj) + 1}` : name;
+    }
+    // The object's own colour, lightened a little so it reads on the dark bar.
+    const titleColor = (obj) => `rgb(${CATALOG[obj.type].color.map((c) => Math.round(c + (255 - c) * 0.3)).join(', ')})`;
 
     function syncToolbar() {
       const obj = selectedObject();
@@ -414,33 +469,52 @@ window.Planner = (function () {
         b.onclick = () => { obj.rot = (obj.rot + deg + 360) % 360; changed(); };
         return b;
       };
-      // Slide the object along the line of sight: it keeps its place on screen and
-      // changes apparent size, for where the estimated distance looks wrong.
-      const slide = (factor, label, text) => {
-        const b = el('button', { type: 'button', textContent: text, title: label });
-        b.setAttribute('aria-label', label);
-        b.onclick = () => {
-          const k = Math.max(0.1, Math.min(10, obj.k * factor));
-          const f = k / obj.k;
-          obj.x *= f; obj.y *= f; obj.z *= f; obj.k = k;
-          changed();
-          away.textContent = distanceLabel(obj);
-        };
-        return b;
+      // Size slider. It slides the object along the line of sight, so it keeps its
+      // place on screen and changes apparent size, for where the estimated distance
+      // looks wrong. The middle is the size as estimated; each end is four times
+      // smaller or larger.
+      const size = el('input', { type: 'range', min: -2, max: 2, step: 0.05, title: 'Make the object look smaller or larger' });
+      size.value = Math.max(-2, Math.min(2, -Math.log2(obj.k)));
+      size.setAttribute('aria-label', 'Size, from smaller to larger');
+      size.oninput = () => {
+        const k = 2 ** -Number(size.value);
+        const f = k / obj.k;
+        obj.x *= f; obj.y *= f; obj.z *= f; obj.k = k;
+        changed();
       };
-      const away = el('span', { className: 'away', textContent: distanceLabel(obj) });
+      // After a slider is dragged with the mouse, give the arrow keys back to the object.
+      size.onpointerup = () => size.blur();
+      const sizer = el('label', { className: 'sizer' });
+      sizer.append(el('small', { textContent: 'Smaller' }), size, el('small', { textContent: 'Larger' }));
+      // Length slider, for the types that can be stretched (the bike path): from a
+      // quarter of the listed length to eight times it.
+      let longer = '';
+      if (CATALOG[obj.type].stretch) {
+        const long = el('input', { type: 'range', min: -2, max: 3, step: 0.05, title: 'Make the object shorter or longer' });
+        long.value = Math.max(-2, Math.min(3, Math.log2(obj.len)));
+        long.setAttribute('aria-label', 'Length, from shorter to longer');
+        const reading = el('span', { className: 'long', textContent: lengthLabel(obj) });
+        long.oninput = () => {
+          obj.len = 2 ** Number(long.value);
+          changed();
+          reading.textContent = lengthLabel(obj);
+        };
+        long.onpointerup = () => long.blur();
+        longer = el('label', { className: 'sizer' });
+        longer.append(el('small', { textContent: 'Shorter' }), long, el('small', { textContent: 'Longer' }), reading);
+      }
       const remove = el('button', { type: 'button', className: 'danger', textContent: 'Delete' });
       remove.onclick = () => removeSelected();
       const done = el('button', { type: 'button', textContent: 'Done' });
       done.onclick = () => { state.selected = null; syncToolbar(); };
       toolbar.replaceChildren(
-        el('strong', { textContent: CATALOG[obj.type].name }), away,
-        slide(1 / 1.15, 'Bring closer, so it looks bigger', 'Closer'), slide(1.15, 'Push farther, so it looks smaller', 'Farther'),
+        Object.assign(el('strong', { textContent: titleOf(obj) }), { style: `color: ${titleColor(obj)}` }),
+        sizer, longer,
         turn(-15, 'Rotate left 15 degrees', '⟲'), turn(15, 'Rotate right 15 degrees', '⟳'), remove, done);
     }
-    function distanceLabel(obj) {
-      const d = Math.hypot(obj.x, obj.y, obj.z);
-      return `${d < 10 ? d.toFixed(1) : Math.round(d)} m away`;
+    function lengthLabel(obj) {
+      const m = lengthOf(obj);
+      return `apx. ${m < 10 ? m.toFixed(1) : Math.round(m)} m long`;
     }
     function removeSelected() {
       state.objects = state.objects.filter((o) => o.id !== state.selected);
@@ -501,8 +575,6 @@ window.Planner = (function () {
           const g = surfaceAt(cam, sx + state.drag.dx, sy + state.drag.dy);
           if (g) {
             sel.x = g.x * sel.k; sel.y = g.y * sel.k; sel.z = g.z * sel.k;
-            const away = toolbar.querySelector('.away');
-            if (away) away.textContent = distanceLabel(sel);
           }
         } else {
           // Turn to face the pointer, measured on the level plane the object stands on.
@@ -542,7 +614,33 @@ window.Planner = (function () {
       syncToolbar();
     }
 
+    // Arrow keys: [away from the camera, to the right as seen from the camera].
+    const ARROWS = { ArrowUp: [1, 0], ArrowDown: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1] };
+
+    // Move an object one step along the ground: 3% of its distance, at least 10 cm.
+    // It follows the terrain, and stays put where the next step is not ground.
+    function nudge(obj, away, across, times) {
+      const flat = Math.hypot(obj.x, obj.z);
+      if (flat < 1e-6) return;
+      const step = Math.max(0.1, 0.03 * flat) * times;
+      const ux = obj.x / flat, uz = obj.z / flat;
+      const x = obj.x + step * (away * ux + across * uz), z = obj.z + step * (away * uz - across * ux);
+      if (!state.terrain) {
+        if (Math.hypot(x, z) > MAX_DISTANCE) return;
+        obj.x = x; obj.z = z;
+      } else {
+        // Look toward the new spot and take the ground the terrain map has there.
+        const len = Math.hypot(x, obj.y, z);
+        const d = [x / len, obj.y / len, z / len];
+        const t = terrainDistance(state.terrain, d);
+        if (t === null) return;
+        obj.x = d[0] * t * obj.k; obj.y = d[1] * t * obj.k; obj.z = d[2] * t * obj.k;
+      }
+      changed();
+    }
+
     function onKey(e) {
+      if (!holder.offsetParent) return;   // hidden behind the Flat view: keys are not for the planner
       if (e.key === 'Escape' && (state.menu || state.selected)) {
         e.stopPropagation();     // close the menu or deselect before the viewer itself closes
         closeMenu();
@@ -551,6 +649,11 @@ window.Planner = (function () {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !state.menu) {
         e.preventDefault();
         removeSelected();
+      } else if (ARROWS[e.key] && state.selected && !state.menu && !(e.target instanceof HTMLInputElement)) {
+        // Arrow keys move the selected object instead of turning the view.
+        e.preventDefault();
+        e.stopPropagation();
+        nudge(selectedObject(), ...ARROWS[e.key], e.shiftKey ? 4 : 1);
       }
     }
 
@@ -623,8 +726,9 @@ window.Planner = (function () {
       const c = toCamera(cam, place(obj, 0, 0, item.bounds.top + 0.25));
       if (c[2] <= NEAR) return;
       const [x, y] = toScreen(cam, c);
-      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const w = ctx.measureText(item.name).width + 14;
+      ctx.font = '600 12px "Courier New", Courier, monospace';
+      const title = titleOf(obj);
+      const w = ctx.measureText(title).width + 14;
       ctx.fillStyle = 'rgba(13, 17, 20, 0.85)';
       ctx.beginPath();
       ctx.roundRect(x - w / 2, y - 22, w, 20, 6);
@@ -632,12 +736,13 @@ window.Planner = (function () {
       ctx.fillStyle = '#fff';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(item.name, x, y - 12);
+      ctx.fillText(title, x, y - 12);
     }
 
     let frame = null;
     function draw() {
       frame = requestAnimationFrame(draw);
+      if (!holder.offsetParent) return;   // hidden behind the Flat view: nothing to draw
       const width = holder.clientWidth, height = holder.clientHeight;
       const dpr = window.devicePixelRatio || 1;
       if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
@@ -692,16 +797,6 @@ window.Planner = (function () {
           ctx.lineWidth = h.radius < 5 ? 1 : 2;
           ctx.strokeStyle = '#16202a';
           ctx.stroke();
-        }
-        // Toolbar floats above the object, kept on screen.
-        const top = toCamera(cam, place(sel, 0, 0, CATALOG[sel.type].bounds.top + 0.3));
-        const visible = top[2] > NEAR;
-        toolbar.style.visibility = visible ? 'visible' : 'hidden';
-        if (visible) {
-          const [tx, ty] = toScreen(cam, top);
-          const w = toolbar.offsetWidth, h = toolbar.offsetHeight;
-          toolbar.style.left = `${Math.max(8, Math.min(tx - w / 2, width - w - 8))}px`;
-          toolbar.style.top = `${Math.max(8, Math.min(ty - h - 8, height - h - 8))}px`;
         }
       }
 

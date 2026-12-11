@@ -1,6 +1,6 @@
 """Estimate how far away the scene is in every direction of a panorama.
 
-Usage: python3 depth.py <work_dir> <model.onnx> [camera_height_m]
+Usage: python3 depth.py <work_dir> <model.onnx> [camera_height_m] [--segment=<labels.onnx>]
 
 Reads <work_dir>/pano.jpg and pano.json (from build.py). Writes ground.png and
 ground.json next to them: for each direction, the distance to whatever is seen
@@ -11,6 +11,12 @@ How: the panorama is cut into ordinary perspective views, a depth model
 (Depth Anything V2) estimates relative depth for each, and each view is scaled
 to metres using the ground at the photographer's feet, where the camera height
 is known. The views are then blended back into one map.
+
+With --segment, a second model (SegFormer trained on ADE20K) names what is seen in
+each direction. Trees, bushes and small street furniture are marked as replaceable:
+the ground is carried on underneath them, as if they were not there, so the viewer
+lets people put a new object where one of those stands. Buildings, walls and fences
+are not marked.
 """
 import json
 import math
@@ -33,6 +39,11 @@ T_MIN, T_MAX = 0.5, 300.0   # metres, range the output can encode
 GROUND_SLOPE = 40.0   # degrees, steepest surface still counted as ground
 GROUND_ABOVE_EYE = 1.0      # metres, highest ground (relative to the camera) accepted
 GROUND_FAR = 150.0    # metres
+SEGMENT_SIZE = 512    # input size of the labelling model
+# ADE20K labels of things a new object may take the place of.
+REPLACEABLE = {"tree", "plant", "palm", "flower", "bench", "chair", "seat", "armchair", "stool", "table",
+               "coffee table", "pot", "vase", "ashcan", "barrel", "box", "basket", "bicycle", "minibike",
+               "plaything", "sculpture", "swivel chair"}
 
 
 def basis(yaw, pitch):
@@ -86,6 +97,38 @@ def infer(session, bgr):
 SKY_SHARE = 0.03      # a view's most distant point reads below this share of its near-ground reading when it is sky
 
 
+def label_scores(session, bgr):
+    """Probability of each label over a view, at the model's own (coarser) resolution."""
+    small = cv2.resize(bgr, (SEGMENT_SIZE, SEGMENT_SIZE), interpolation=cv2.INTER_AREA)
+    rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB).astype(np.float32) / 255
+    rgb = (rgb - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
+    logits = session.run(None, {session.get_inputs()[0].name: rgb.transpose(2, 0, 1)[None].astype(np.float32)})[0][0]
+    logits -= logits.max(axis=0, keepdims=True)
+    scores = np.exp(logits)
+    return (scores / scores.sum(axis=0, keepdims=True)).astype(np.float32)
+
+
+def ground_under(height, known, wrap):
+    """Carry the height of the ground into the cells where it is hidden.
+
+    Each hidden cell takes the average height of the ground around it, looking only as
+    far as needed to find some.
+    """
+    filled = np.where(known, height, 0.0)
+    done = known.copy()
+    for sigma in (2, 4, 8, 16, 32, 64, 128):
+        pad = int(3 * sigma)
+        mode = "wrap" if wrap else "edge"
+        blur = lambda a: cv2.GaussianBlur(np.pad(a.astype(np.float32), ((0, 0), (pad, pad)), mode=mode), (0, 0), sigma,
+                                          borderType=cv2.BORDER_REPLICATE)[:, pad:-pad]
+        weight = blur(known)
+        value = blur(np.where(known, height, 0.0))
+        take = ~done & (weight > 0.05)
+        filled[take] = value[take] / weight[take]
+        done |= take
+    return filled, done
+
+
 def fit_scale(m, inv_z, m_all, rng):
     """Turn the model's relative reading m into 1/depth in metres: inv_z = a * (m - m_far).
 
@@ -117,10 +160,18 @@ def fit_scale(m, inv_z, m_all, rng):
 
 
 def main():
-    work, model = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
-    cam_h = float(sys.argv[3]) if len(sys.argv) > 3 else 1.5
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    options = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
+    work, model = Path(args[0]).resolve(), Path(args[1]).resolve()
+    cam_h = float(args[2]) if len(args) > 2 else 1.5
     pano = Pano(work)
     session = ort.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+    labeller, label_names = None, []
+    if options.get("segment"):
+        seg_path = Path(options["segment"]).resolve()
+        names = json.load(open(seg_path.with_suffix(".json")))["id2label"]
+        label_names = [names[str(i)].strip() for i in range(len(names))]
+        labeller = ort.InferenceSession(str(seg_path), providers=["CPUExecutionProvider"])
     rng = np.random.default_rng(0)
 
     # Views are tilted so their lower edge meets the bottom of the panorama: the
@@ -132,13 +183,15 @@ def main():
         half = max(0.0, pano.haov / 2 - TILE_FOV / 2)
         yaws = np.linspace(-half, half, max(1, math.ceil(2 * half / TILE_STEP) + 1))
 
-    tiles = []
+    tiles, label_tiles = [], []
     for yaw in yaws:
         rays, cosine = tile_directions(yaw, tile_pitch)
         ray_yaw = np.degrees(np.arctan2(rays[..., 0], rays[..., 2]))
         ray_pitch = np.degrees(np.arcsin(np.clip(rays[..., 1], -1, 1)))
         image, valid = pano.sample(ray_yaw, ray_pitch)
         image[~valid] = 0
+        if labeller:
+            label_tiles.append((yaw, label_scores(labeller, image), valid))
         m = infer(session, image)
         # Scale to metres from the ground near the camera, which is cam_h below it.
         near = valid & (ray_pitch < NEAR_PITCH) & (ray_pitch > pano.bottom + 0.5)
@@ -165,7 +218,9 @@ def main():
     weight = np.zeros((gh, gw))
     f = TILE / 2 / math.tan(math.radians(TILE_FOV / 2))
     edge = math.tan(math.radians(TILE_FOV / 2))
-    for yaw, log_t, valid in tiles:
+
+    def onto_grid(yaw, valid):
+        """Where each cell of the map falls in a view (in view pixels), and how much to trust it."""
         right, up, forward = basis(yaw, tile_pitch)
         z = dirs @ forward
         ok = z > 0.2
@@ -173,11 +228,32 @@ def main():
         y = np.where(ok, (dirs @ up) / np.where(ok, z, 1), 9)
         px = (TILE / 2 + f * x - 0.5).astype(np.float32)
         py = (TILE / 2 - f * y - 0.5).astype(np.float32)
-        value = cv2.remap(log_t, px, py, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         seen = cv2.remap(valid.astype(np.float32), px, py, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
         w = np.clip(1 - np.maximum(np.abs(x), np.abs(y)) / edge, 0, 1) ** 2 * (seen > 0.5) * ok
+        return px, py, w
+
+    for yaw, log_t, valid in tiles:
+        px, py, w = onto_grid(yaw, valid)
+        value = cv2.remap(log_t, px, py, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         total += w * value
         weight += w
+
+    # What stands in each direction: the label the overlapping views agree on most.
+    replaceable = np.zeros((gh, gw), bool)
+    label = None
+    if label_tiles:
+        votes = np.zeros((len(label_names), gh, gw), np.float32)
+        for yaw, scores, valid in label_tiles:
+            px, py, w = onto_grid(yaw, valid)
+            k = scores.shape[-1] / TILE
+            sx, sy = (px + 0.5) * k - 0.5, (py + 0.5) * k - 0.5
+            w = w.astype(np.float32)
+            for i, layer in enumerate(scores):
+                votes[i] += w * cv2.remap(layer, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        label = votes.argmax(axis=0)
+        wanted = np.array([name in REPLACEABLE for name in label_names])
+        replaceable = wanted[label] & (votes.sum(axis=0) > 1e-6)
+        del votes
     covered = weight > 1e-6
     log_t = np.where(covered, total / np.maximum(weight, 1e-6), math.log(T_MAX))
 
@@ -203,15 +279,36 @@ def main():
     ground = cv2.morphologyEx(ground.astype(np.uint8), cv2.MORPH_OPEN, kernel)
     ground = cv2.morphologyEx(ground, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)).astype(bool)
 
-    # Pack: 16-bit log distance in red+green, ground flag in blue.
+    # The top of a bush can look like ground by its shape alone. It is not: the ground is underneath.
+    ground &= ~replaceable
+    replaceable &= ~ground & covered
+    if replaceable.any():
+        # Under a replaceable thing the ground carries on. Its height there is taken from
+        # the ground visible around the thing, and the distance stored for that direction
+        # becomes the distance to that hidden ground. Directions that never reach it
+        # (a tree top against the sky) or reach it in front of the thing are left out.
+        sure = cv2.erode(ground.astype(np.uint8), kernel).astype(bool)
+        height, found = ground_under(points[..., 1], sure if sure.any() else ground, pano.full)
+        sin_pitch = dirs[..., 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            reach = np.where(np.abs(sin_pitch) > 1e-3, height / sin_pitch, -1.0)
+        replaceable &= found & (reach > 0) & (reach < GROUND_FAR) & (reach > 0.8 * t)
+        replaceable = cv2.morphologyEx(replaceable.astype(np.uint8), cv2.MORPH_OPEN, kernel).astype(bool) & ~ground
+        smooth = np.where(replaceable, np.log(np.clip(reach, T_MIN, T_MAX)), smooth)
+    if options.get("debug") and label is not None:
+        np.save(work / "labels.npy", label.astype(np.uint8))
+
+    # Pack: 16-bit log distance in red+green; blue is 255 on ground, 128 where the ground
+    # is hidden by something that may be replaced, 0 elsewhere.
     q = np.clip((smooth - math.log(T_MIN)) / (math.log(T_MAX) - math.log(T_MIN)), 0, 1)
     q = np.round(q * 65535).astype(np.uint16)
-    rgba = np.dstack([(q >> 8).astype(np.uint8), (q & 255).astype(np.uint8), ground.astype(np.uint8) * 255,
+    rgba = np.dstack([(q >> 8).astype(np.uint8), (q & 255).astype(np.uint8), np.where(ground, 255, np.where(replaceable, 128, 0)).astype(np.uint8),
                       np.full((gh, gw), 255, np.uint8)])
     Image.fromarray(rgba, "RGBA").save(work / "ground.png")
     json.dump({"width": gw, "height": gh, "tMin": T_MIN, "tMax": T_MAX, "cameraHeight": cam_h,
-               "views": len(tiles), "groundShare": round(float(ground.mean()), 3)}, open(work / "ground.json", "w"))
-    print(f"done ground map {gw}x{gh}, {ground.mean():.0%} ground", flush=True)
+               "views": len(tiles), "groundShare": round(float(ground.mean()), 3),
+               "replaceable": bool(labeller), "replaceableShare": round(float(replaceable.mean()), 3)}, open(work / "ground.json", "w"))
+    print(f"done ground map {gw}x{gh}, {ground.mean():.0%} ground, {replaceable.mean():.0%} replaceable", flush=True)
 
 
 if __name__ == "__main__":
