@@ -11,8 +11,14 @@
 </head>
 <body>
   <header class="bar">
-    <h1>CityEdit <span>NYC panoramas</span></h1>
-    <p id="hint">Click the map to add a panorama</p>
+    <h1><a href="https://cityedit.org/" target="_blank" rel="noopener">CityEdit</a> <span>NYC panoramas</span></h1>
+    <p id="hint">Click the map or enter an address to create a panorama</p>
+    <form id="find" class="find" role="search">
+      <input id="find-text" type="search" placeholder="Address or coordinates" aria-label="Address or coordinates in New York City" autocomplete="off">
+      <button type="submit" class="btn">Drop pin</button>
+      <span id="find-note" aria-live="polite"></span>
+      <ul id="find-results" hidden></ul>
+    </form>
     <p id="count" aria-live="polite"></p>
   </header>
 
@@ -28,6 +34,7 @@
         <i class="thumb" aria-hidden="true"></i>
         <button type="button" id="mode-sphere" aria-pressed="false">Look around</button>
         <button type="button" id="mode-flat" aria-pressed="false">Flat</button>
+        <button type="button" id="mode-photos" aria-pressed="false" hidden>Photos</button>
       </div>
       <button type="button" id="viewer-close" class="icon-btn" aria-label="Close panorama">✕</button>
     </div>

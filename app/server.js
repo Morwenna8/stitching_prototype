@@ -1,7 +1,8 @@
 // CityEdit panorama map — local prototype server.
 // Serves the map UI, accepts photo uploads for a map point, and stitches them:
-// control points are found by pipeline/match.py and the panorama is aligned, rendered
-// and blended with Hugin's command-line tools by pipeline/build.py.
+// pipeline/match.py works out the order of the photos, leaves out any that would not
+// help, and finds control points; pipeline/build.py aligns, renders and blends the
+// panorama with Hugin's command-line tools.
 
 const express = require('express');
 const multer = require('multer');
@@ -25,8 +26,22 @@ const PORT = Number(process.env.PORT) || 4321;
 const MAX_PHOTOS = 20;
 const MAX_PANO_WIDTH = 12000;
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.heic', '.heif', '.tif', '.tiff']);
-// Generous box around the five boroughs; the UI restricts clicks to the same area.
+// Generous box around the five boroughs: how far the map can be moved.
 const NYC = { south: 40.45, north: 40.95, west: -74.3, east: -73.65 };
+// The city limits themselves, as outlines of [lng, lat] points (see the file for the
+// source). Pins are only accepted inside them; the UI applies the same test.
+const LIMITS = JSON.parse(fs.readFileSync(path.join(__dirname, 'public', 'nyc-limits.json'), 'utf8')).polygons;
+// Is the point inside the outline? Counts how many edges a line running east from the
+// point crosses: an odd number means inside.
+function insideOutline(lng, lat, outline) {
+  let inside = false;
+  for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) {
+    const [xi, yi] = outline[i], [xj, yj] = outline[j];
+    if ((yi > lat) !== (yj > lat) && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+const inCity = (lat, lng) => LIMITS.some((outline) => insideOutline(lng, lat, outline));
 
 fs.mkdirSync(INCOMING, { recursive: true });
 
@@ -107,6 +122,73 @@ async function publish(p, source, view) {
   return { ...size, view: view || { type: 'flat' } };
 }
 
+// ---------- time estimates ----------
+
+// How long each step takes on a typical laptop, in seconds, before this machine's own
+// record is taken into account: matching grows with the photos uploaded, rendering
+// and blending with the photos actually used, and mapping the ground is about fixed.
+const STEPS = ['match', 'build', 'ground'];
+const baseline = (photos, used) => ({
+  match: 6.3 * photos,
+  build: 3.6 * used,
+  ground: fs.existsSync(DEPTH_MODEL) ? 14 : 0,
+});
+const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+
+// Expected seconds per step for a job. Each baseline figure is scaled by how recent
+// jobs on this machine compared with it, so the estimate learns the machine's speed.
+function expected(photos, used) {
+  const base = baseline(photos, used);
+  const recent = panoramas.filter((x) => x.timing).slice(-8);
+  for (const step of STEPS) {
+    const ratios = recent
+      .map((x) => x.timing[step] / baseline(x.photoCount, x.photosUsed || x.photoCount)[step])
+      .filter((r) => Number.isFinite(r) && r > 0);
+    if (ratios.length) base[step] *= median(ratios);
+  }
+  return base;
+}
+
+// The job being stitched: which step it is on, when that step began and, once
+// matching has finished, how many photos it is using.
+let running = null; // { id, step, since, used, share }
+function enter(step, used) {
+  if (running) Object.assign(running, { step, since: Date.now(), share: 0 }, used ? { used } : {});
+}
+
+function secondsLeft(p) {
+  if (p.photoCount < 2) return 0;
+  const active = running && running.id === p.id ? running : null;
+  const plan = expected(p.photoCount, (active && active.used) || p.photoCount);
+  if (!active) return STEPS.reduce((sum, step) => sum + plan[step], 0);
+  const at = STEPS.indexOf(active.step);
+  const spent = (Date.now() - active.since) / 1000;
+  // Matching reports what share of its work is done, which says how fast this job is
+  // really going. Early on that is noisy, so it is phased in against the plan.
+  let whole = plan[active.step];
+  if (active.share > 0.02) {
+    const trust = Math.min(active.share / 0.3, 1);
+    whole = trust * ((active.shareAt - active.since) / 1000 / active.share) + (1 - trust) * whole;
+  }
+  // A step that overruns its estimate is treated as nearly finished.
+  const current = Math.max(whole - spent, 2);
+  return STEPS.slice(at + 1).reduce((sum, step) => sum + plan[step], current);
+}
+
+// When a queued or stitching panorama should be ready, as a timestamp. One job runs
+// at a time, so jobs ahead in the queue are counted too.
+function readyAt(p) {
+  if (p.status !== 'queued' && p.status !== 'stitching') return null;
+  const ahead = [];
+  if (running && running.id !== p.id) ahead.push(running.id);
+  if (!(running && running.id === p.id)) {
+    const place = queue.indexOf(p.id);
+    ahead.push(...queue.slice(0, place < 0 ? queue.length : place));
+  }
+  const jobs = ahead.map((id) => panoramas.find((x) => x.id === id)).filter(Boolean).concat(p);
+  return Math.round(Date.now() + 1000 * jobs.reduce((sum, job) => sum + secondsLeft(job), 0));
+}
+
 // ---------- stitching ----------
 
 async function stitchWithHugin(p) {
@@ -115,8 +197,28 @@ async function stitchWithHugin(p) {
   await fsp.rm(work, { recursive: true, force: true });
   await fsp.mkdir(work, { recursive: true });
   const pipeline = path.join(__dirname, 'pipeline');
-  const match = await exec(PYTHON, [path.join(pipeline, 'match.py'), path.join(dir, 'originals'), work]);
-  if (match.code !== 0) return { ok: false, reason: lastLine(match.out) };
+  const timing = {};
+  let began = Date.now();
+  const lap = (step) => {
+    timing[step] = Math.round((Date.now() - began) / 100) / 10;
+    began = Date.now();
+  };
+  enter('match');
+  const partial = p.partial ? ['--partial'] : [];
+  const match = await exec(PYTHON, [path.join(pipeline, 'match.py'), path.join(dir, 'originals'), work, ...partial], {
+    onLine: (line) => {
+      const m = /^progress ([\d.]+) ([\d.]+)/.exec(line);
+      // Measured from the last report, so the figure does not drift between reports.
+      if (m && running) Object.assign(running, { share: Number(m[1]) / Number(m[2]), shareAt: Date.now() });
+    },
+  });
+  if (match.code !== 0) {
+    // The matcher leaves a note of the groups it found when the photos do not all join up.
+    const gaps = await fsp.readFile(path.join(work, 'gaps.json'), 'utf8').then(JSON.parse).catch(() => null);
+    return { ok: false, reason: lastLine(match.out), groups: gaps && gaps.groups };
+  }
+  lap('match');
+  enter('build', Number(/using (\d+) of \d+ photos/.exec(match.out)?.[1]) || p.photoCount);
   const build = await exec(PYTHON, [path.join(pipeline, 'build.py'), work, HUGIN], {
     onLine: (line) => {
       if (/^rendering/.test(line)) update(p, { stage: 'Rendering' });
@@ -124,12 +226,14 @@ async function stitchWithHugin(p) {
     },
   });
   if (build.code !== 0) return { ok: false, reason: lastLine(build.out) };
+  lap('build');
   const meta = JSON.parse(await fsp.readFile(path.join(work, 'pano.json'), 'utf8'));
 
   // Terrain map for placing objects. Optional: without the model, or if this step
   // fails, the viewer falls back to a flat ground plane.
   let ground = null;
   if (fs.existsSync(DEPTH_MODEL)) {
+    enter('ground');
     await update(p, { stage: 'Mapping the ground' });
     const labels = fs.existsSync(SEGMENT_MODEL) ? [`--segment=${SEGMENT_MODEL}`] : [];
     const depth = await exec(PYTHON, [path.join(pipeline, 'depth.py'), work, DEPTH_MODEL, ...labels]);
@@ -140,8 +244,21 @@ async function stitchWithHugin(p) {
     } else {
       console.warn(`Ground mapping failed for ${p.id}: ${lastLine(depth.out)}`);
     }
+    lap('ground');
   }
-  return { ok: true, output: path.join(work, 'pano.jpg'), meta, ground };
+  return { ok: true, output: path.join(work, 'pano.jpg'), meta, ground, timing };
+}
+
+// Small copies of the uploaded photos, for showing which ones joined up and where the
+// gaps are. Named like the originals: photos/01.jpg, 02.jpg ...
+async function photoThumbs(p) {
+  const dir = dirOf(p.id);
+  const out = path.join(dir, 'photos');
+  await fsp.rm(out, { recursive: true, force: true });
+  await fsp.mkdir(out, { recursive: true });
+  for (const f of (await fsp.readdir(path.join(dir, 'originals'))).sort()) {
+    await exec('sips', ['-s', 'format', 'jpeg', '--resampleHeight', '640', path.join(dir, 'originals', f), '--out', path.join(out, path.parse(f).name + '.jpg')]);
+  }
 }
 
 async function stitch(p, started) {
@@ -158,13 +275,20 @@ async function stitch(p, started) {
   await update(p, { status: 'stitching', stage: 'Matching photos' });
   const hugin = await stitchWithHugin(p);
   if (!hugin.ok) {
-    return update(p, { status: 'failed', stage: null, error: hugin.reason || 'The photos could not be stitched.' });
+    await fsp.rm(path.join(dirOf(p.id), 'work'), { recursive: true, force: true });
+    if (hugin.groups) await photoThumbs(p);
+    return update(p, { status: 'failed', stage: null, error: hugin.reason || 'The photos could not be stitched.', gaps: hugin.groups || undefined });
   }
-  const { mode, haov, vaov, voffset, assumedJoins, horizon } = hugin.meta;
+  const { mode, haov, vaov, voffset, assumedJoins, horizon, photosUsed } = hugin.meta;
+  // Where joins were placed by estimate, keep the runs of joined photos so the gaps can be shown.
+  const gaps = (assumedJoins || []).length && hugin.meta.runs ? hugin.meta.runs : undefined;
+  if (gaps) await photoThumbs(p);
+  // Photos the stitcher left out, by the names they were uploaded under.
+  const skipped = (hugin.meta.dropped || []).map(({ index, reason }) => ({ name: (p.photoNames || [])[index] || `Photo ${index + 1}`, reason }));
   const result = await publish(p, hugin.output, { type: 'sphere', haov, vaov, voffset });
   // The work folder holds full-size copies of every photo; only the result is kept.
   await fsp.rm(path.join(dirOf(p.id), 'work'), { recursive: true, force: true });
-  return update(p, { status: 'done', stage: null, method: 'hugin', mode, assumedJoins, horizon, ground: hugin.ground, ...result, ...took() });
+  return update(p, { status: 'done', stage: null, method: 'hugin', mode, assumedJoins, horizon, photosUsed, skipped, gaps, timing: hugin.timing, ground: hugin.ground, ...result, ...took() });
 }
 
 // One job at a time: matching and blending both use every core.
@@ -177,6 +301,7 @@ async function pump() {
     const id = queue.shift();
     const p = panoramas.find((x) => x.id === id);
     if (!p) continue;
+    running = { id, step: 'match', since: Date.now() };
     try {
       // How long the whole job took, from the first step to the finished panorama.
       await stitch(p, Date.now());
@@ -184,6 +309,7 @@ async function pump() {
       console.error(err);
       await update(p, { status: 'failed', stage: null, error: 'Unexpected error while stitching.' });
     }
+    running = null;
   }
   busy = false;
 }
@@ -202,9 +328,10 @@ const upload = multer({
   fileFilter: (req, file, cb) => cb(null, IMAGE_EXT.has(path.extname(file.originalname).toLowerCase())),
 });
 
-// Write photos into <id>/originals as 01.jpg, 02.jpg ... in shooting order and
-// return their original names in that order. Shooting order matters to the
-// stitcher; camera filenames preserve it. HEIC is converted to JPEG on the way in.
+// Write photos into <id>/originals as 01.jpg, 02.jpg ... in filename order and
+// return their original names in that order. The stitcher works out the real order
+// from the photos themselves; filename order is only its fallback for photos that
+// share nothing with the rest. HEIC is converted to JPEG on the way in.
 async function storePhotos(id, entries) {
   const originals = path.join(dirOf(id), 'originals');
   await fsp.mkdir(originals, { recursive: true });
@@ -222,8 +349,14 @@ async function storePhotos(id, entries) {
   return entries.map((e) => e.name);
 }
 
-const publicView = ({ photoNames, ...p }) => ({
+const publicView = ({ photoNames, timing, gaps, ...p }) => ({
   ...p,
+  // Groups of photos that joined up, in order, with a gap between each group and the next.
+  gaps: gaps ? gaps.map((group) => group.map((i) => ({
+    name: (photoNames || [])[i] || `Photo ${i + 1}`,
+    url: `/files/${p.id}/photos/${String(i + 1).padStart(2, '0')}.jpg?v=${p.rev || 1}`,
+  }))) : null,
+  readyAt: readyAt(p),
   panoUrl: p.status === 'done' ? `/files/${p.id}/pano.jpg?v=${p.rev || 1}` : null,
   thumbUrl: p.status === 'done' ? `/files/${p.id}/thumb.jpg?v=${p.rev || 1}` : null,
   ground: p.status === 'done' && p.ground ? { ...p.ground, url: `/files/${p.id}/ground.png?v=${p.rev || 1}` } : null,
@@ -238,8 +371,7 @@ app.post('/api/panoramas', upload.array('photos', MAX_PHOTOS), async (req, res) 
   const cleanup = () => Promise.all(files.map((f) => fsp.rm(f.path, { force: true })));
   const lat = Number(req.body.lat);
   const lng = Number(req.body.lng);
-  const inNyc = lat >= NYC.south && lat <= NYC.north && lng >= NYC.west && lng <= NYC.east;
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !inNyc) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !inCity(lat, lng)) {
     await cleanup();
     return res.status(400).json({ error: 'Pick a point inside New York City.' });
   }
@@ -296,7 +428,7 @@ app.patch('/api/panoramas/:id', upload.array('photos', MAX_PHOTOS), async (req, 
   if (typeof req.body.title === 'string') p.title = req.body.title.trim().slice(0, 80);
 
   if (files.length) {
-    // Merge with the existing photos and renumber the whole set in shooting order.
+    // Merge with the existing photos and renumber the whole set in filename order.
     const dir = dirOf(p.id);
     const previous = path.join(dir, 'originals_previous');
     await fsp.rm(previous, { recursive: true, force: true });
@@ -307,7 +439,7 @@ app.patch('/api/panoramas/:id', upload.array('photos', MAX_PHOTOS), async (req, 
     p.photoNames = await storePhotos(p.id, entries);
     await fsp.rm(previous, { recursive: true, force: true });
     // Placed objects are tied to the old panorama's geometry, so they go too.
-    for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'ground', 'error', 'view', 'width', 'height', 'objects']) delete p[key];
+    for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'photosUsed', 'skipped', 'gaps', 'partial', 'ground', 'error', 'view', 'width', 'height', 'objects']) delete p[key];
     Object.assign(p, { photoCount: entries.length, status: 'queued', stage: 'Waiting to stitch', rev: (p.rev || 1) + 1 });
     await save();
     enqueue(p.id);
@@ -323,7 +455,9 @@ app.post('/api/panoramas/:id/restitch', async (req, res) => {
   const p = panoramas.find((x) => x.id === req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found.' });
   if (p.status === 'queued' || p.status === 'stitching') return res.status(409).json({ error: 'Already stitching.' });
-  for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'ground', 'error', 'view', 'width', 'height']) delete p[key];
+  for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'photosUsed', 'skipped', 'gaps', 'ground', 'error', 'view', 'width', 'height']) delete p[key];
+  // ?partial=1: stitch only the largest group of photos that join up, leaving the rest out.
+  if (req.query.partial) p.partial = true;
   Object.assign(p, { status: 'queued', stage: 'Waiting to stitch', rev: (p.rev || 1) + 1 });
   await save();
   enqueue(p.id);

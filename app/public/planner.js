@@ -463,6 +463,7 @@ window.Planner = (function () {
       const obj = selectedObject();
       toolbar.hidden = !obj;
       if (!obj) return;
+      toolbar.style.borderColor = titleColor(obj);
       const turn = (deg, label, text) => {
         const b = el('button', { type: 'button', textContent: text, title: label });
         b.setAttribute('aria-label', label);

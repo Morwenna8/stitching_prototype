@@ -33,6 +33,28 @@ def run(cmd):
     return r.stdout
 
 
+def blend(enblend, options, out, layers):
+    """Blend the rendered photos into one image.
+
+    Where joins were placed by estimate, neighbouring photos can touch along a strip
+    only a pixel or two wide, or not at all. enblend's usual way of finding seams
+    stops with an error on such strips, so there are two fallbacks: its slower
+    full-size seam search, and failing that the photos simply laid over one another.
+    """
+    for extra in ([], ["--fine-mask"]):
+        out.unlink(missing_ok=True)
+        r = subprocess.run([str(c) for c in [enblend] + options + extra + ["-o", out] + layers],
+                           capture_output=True, text=True)
+        if r.returncode == 0 and out.exists():
+            return
+        print("blending again with full-size seams" if not extra else "laying photos over one another", flush=True)
+    canvas = None
+    for layer in layers:
+        im = Image.open(layer).convert("RGBA")
+        canvas = im if canvas is None else Image.alpha_composite(canvas, im)
+    canvas.save(out)
+
+
 def lens_hfov(w, h, focal35):
     side = 43.27 * w / math.hypot(w, h)
     return 2 * math.degrees(math.atan(side / 2 / focal35))
@@ -64,8 +86,18 @@ def read_poses(pto):
     return poses
 
 
-def align_run(work, hbin, data, imgs, fov, closed):
-    """Optimise yaw/pitch/roll of one linked run; return poses with yaw rising along the sweep."""
+def read_fov(pto):
+    for line in open(pto):
+        if line.startswith("i "):
+            return float(re.search(r" v(-?[\d.]+(?:e[+-]?\d+)?)", line).group(1))
+
+
+def align_run(work, hbin, data, imgs, fov, closed, fit_lens=False):
+    """Optimise yaw/pitch/roll of one linked run; return poses with yaw rising along the sweep.
+
+    With fit_lens the lens angle is optimised as well. That is only sound for a closed
+    circle, where the photos have to add up to exactly 360 degrees.
+    """
     pto = work / ("run_" + "_".join(str(i + 1) for i in imgs) + ".pto")
     run([hbin / "pto_gen", "-o", pto, "-f", f"{fov:.3f}", "-p", "0"] + [data["images"][i] for i in imgs])
     local = {g: l for l, g in enumerate(imgs)}
@@ -82,6 +114,14 @@ def align_run(work, hbin, data, imgs, fov, closed):
         opt = ",".join(f"{v}{k}" for k in range(1, len(imgs)) for v in "ypr")
         run([hbin / "pto_var", "--opt", opt, "-o", pto, pto])
         run([hbin / "autooptimiser", "-n", "-o", pto, pto])
+        if fit_lens:
+            fitted = pto.with_name(pto.stem + "_lens.pto")
+            run([hbin / "pto_var", "--opt", opt + ",v0", "-o", fitted, pto])
+            run([hbin / "autooptimiser", "-n", "-o", fitted, fitted])
+            v = read_fov(fitted)
+            # Keep the result only if it is a modest correction, not a runaway fit.
+            if v and abs(v / fov - 1) < 0.15:
+                pto, fov = fitted, v
     tilts = [data.get("tilts", [None] * len(data["images"]))[i] for i in imgs]
     if all(tilts):
         poses = level(read_poses(pto), tilts)
@@ -97,7 +137,7 @@ def align_run(work, hbin, data, imgs, fov, closed):
     for k in range(1, len(yaws)):
         while yaws[k] < yaws[k - 1]:
             yaws[k] += 360
-    return [{"y": y, "p": p["p"], "r": p["r"]} for y, p in zip(yaws, poses)], how
+    return [{"y": y, "p": p["p"], "r": p["r"]} for y, p in zip(yaws, poses)], how, fov
 
 
 # Sign conventions for roll, chosen as the pair under which the photos of a linked
@@ -194,9 +234,14 @@ def main():
     runs, closed = split_runs(n, data["joins"])
     print(f"lens {fov:.1f} deg wide; linked runs {[[i + 1 for i in r] for r in runs]}", flush=True)
 
-    results = [align_run(work, hbin, data, r, fov, closed) for r in runs]
-    aligned = [poses for poses, _ in results]
-    horizon = "tilt sensor" if all(how == "tilt sensor" for _, how in results) else "estimate"
+    # A lens length that was worked out from the photos is refined on a closed circle.
+    fit_lens = closed and not data.get("focal_from_exif", True)
+    results = [align_run(work, hbin, data, r, fov, closed, fit_lens) for r in runs]
+    aligned = [poses for poses, _, _ in results]
+    horizon = "tilt sensor" if all(how == "tilt sensor" for _, how, _ in results) else "estimate"
+    if fit_lens and results[0][2] != fov:
+        fov = results[0][2]
+        print(f"lens refined to {fov:.1f} deg wide", flush=True)
     print(f"horizon from {horizon}", flush=True)
     spans = [a[-1]["y"] for a in aligned]
     assumed = []
@@ -209,14 +254,26 @@ def main():
             p["y"] -= spans[0] / 2
     elif n * fov >= 360 * RING_COVERAGE_MIN:
         mode = "360"
-        gap = max(0.0, (360 - sum(spans)) / len(runs))
+        # The turn across each unlinked join is not known from matching. The angle left
+        # over after the linked runs is shared out: in proportion to the compass
+        # headings stored in the photos when those are there and believable, and
+        # otherwise equally.
+        left_over = max(0.0, 360 - sum(spans))
+        gaps = [left_over / len(runs)] * len(runs)
+        how = "shared equally"
+        headings = data.get("headings") or []
+        if len(headings) == n and all(h is not None for h in headings):
+            turns = [(headings[runs[(k + 1) % len(runs)][0]] - headings[r[-1]]) % 360 for k, r in enumerate(runs)]
+            if left_over > 0 and 0.6 <= sum(turns) / left_over <= 1.6 and min(turns) > 0.25 * fov:
+                gaps = [t * left_over / sum(turns) for t in turns]
+                how = "by compass heading"
         offset = 0.0
-        for r, a, span in zip(runs, aligned, spans):
+        for r, a, span, gap in zip(runs, aligned, spans, gaps):
             for p in a:
                 p["y"] += offset
             offset += span + gap
             assumed.append([r[-1] + 1, (r[-1] + 1) % n + 1])
-        print(f"{len(runs)} unlinked join(s) placed by estimate, {gap:.1f} deg each", flush=True)
+        print(f"{len(runs)} unlinked join(s) placed by estimate, {how}: {', '.join(f'{g:.1f}' for g in gaps)} deg", flush=True)
     else:
         sys.exit("Not enough overlap: some neighbouring photos share nothing to match, "
                  "and the set is too small to assume a full circle.")
@@ -238,7 +295,7 @@ def main():
     layers = sorted(work.glob("layer*.tif"))
     blended = work / "blended.tif"
     print("blending", flush=True)
-    run([tbin / "enblend"] + (["-w"] if mode == "360" else []) + ["-o", blended] + layers)
+    blend(tbin / "enblend", ["-w"] if mode == "360" else [], blended, layers)
 
     im = Image.open(blended).convert("RGBA")
     alpha = np.asarray(im.getchannel("A"))
@@ -258,6 +315,11 @@ def main():
         "assumedJoins": assumed,
         "horizon": horizon,
         "linkedJoins": sum(1 for j in data["joins"] if j["linked"]),
+        "photosTotal": data.get("total", n), "photosUsed": n,
+        # Runs of joined photos, by their numbers among the uploads; gaps lie between runs.
+        "runs": [[data.get("used", list(range(n)))[i] for i in r] for r in runs],
+        "used": data.get("used", list(range(n))), "dropped": data.get("dropped", []),
+        "lens": {"hfov": round(fov, 2), "from": data.get("focal_from", "exif" if data.get("focal_from_exif") else "default")},
     }, open(work / "pano.json", "w"))
     for f in layers + [blended]:
         f.unlink()
