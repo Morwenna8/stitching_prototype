@@ -18,6 +18,38 @@
   };
   const inCity = (latlng) => (limits.length ? limits.some((outline) => insideOutline(latlng.lng, latlng.lat, outline)) : bounds.contains(latlng));
 
+  // A second picture of the ground: New York State's aerial photographs. They hold no
+  // more detail past zoom 20, so closer views enlarge those. A map always opens on the
+  // street map. The photographs load slowly, so they are fetched from the start, out of
+  // sight underneath the street map; the button then only has to lift the street map off.
+  const AERIAL_CREDIT = 'Aerial photos: <a href="https://gis.ny.gov/orthoimagery" target="_blank" rel="noopener">New York State ITS Geospatial Services</a>';
+  const aerialLayer = () => L.tileLayer.wms('https://orthos.its.ny.gov/arcgis/services/wms/Latest/MapServer/WMSServer', {
+    layers: '0,1,2,3', format: 'image/jpeg', version: '1.1.1', maxNativeZoom: 20, maxZoom: 22, zIndex: 0,
+  });
+  function groundToggle(onMap, streets, position) {
+    const aerial = aerialLayer().addTo(onMap);   // underneath: the street map hides it
+    const Button = L.Control.extend({
+      onAdd() {
+        const b = L.DomUtil.create('button', 'ground-toggle');
+        b.type = 'button';
+        L.DomEvent.disableClickPropagation(b);
+        const show = (photo) => {
+          if (photo) onMap.removeLayer(streets);
+          else onMap.addLayer(streets);
+          // The photographs are credited only while they can be seen.
+          if (onMap.attributionControl) onMap.attributionControl[photo ? 'addAttribution' : 'removeAttribution'](AERIAL_CREDIT);
+          b.textContent = photo ? 'Show street map' : 'Show aerial photos';
+          b.setAttribute('aria-pressed', String(photo));
+        };
+        b.addEventListener('click', () => show(onMap.hasLayer(streets)));
+        show(false);
+        return b;
+      },
+    });
+    new Button({ position }).addTo(onMap);
+    return aerial;
+  }
+
   const map = L.map('map', {
     maxBounds: bounds, maxBoundsViscosity: 1, minZoom: 10, zoomControl: false,
     doubleClickZoom: false,     // two quick clicks no longer zoom in
@@ -64,15 +96,16 @@
       { interactive: false, color: '#0b6e69', weight: 2.5, opacity: 0.85, fill: false }).addTo(map);
   }
   const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
+    maxNativeZoom: 19, maxZoom: 22,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors',
   }).addTo(map);
+  const photos = groundToggle(map, tiles, 'topright');
 
   // Leaflet rounds positions to whole pixels in three places: where the map's origin
   // is, where each sheet of tiles goes, and where each pin goes. During a continuous
   // zoom the three round differently from frame to frame, so pins wobbled by a pixel
   // or two against the streets. These overrides keep the exact positions instead.
-  tiles._setZoomTransform = function (level, center, zoom) {
+  tiles._setZoomTransform = photos._setZoomTransform = function (level, center, zoom) {
     const scale = this._map.getZoomScale(zoom, level.zoom);
     L.DomUtil.setTransform(level.el, level.origin.multiplyBy(scale).subtract(this._map._getNewPixelOrigin(center, zoom)), scale);
   };
@@ -193,8 +226,73 @@
     const n = (p.assumedJoins || []).length;
     // Panoramas stitched before photos were chosen automatically used every photo.
     const base = p.photosUsed ? `${p.photosUsed} of ${p.photoCount} photos used` : `Stitched from ${p.photoCount} photos`;
-    return n ? `${base}. ${n} ${n === 1 ? 'join' : 'joins'} had no overlap and ${n === 1 ? 'was' : 'were'} placed by estimate. Add more overlapping photos there for a more accurate panorama.` : base;
+    return n ? `${base}. ${n} ${n === 1 ? 'join' : 'joins'} had no overlap and ${n === 1 ? 'was' : 'were'} placed by estimate. Add overlapping photos there for a more accurate panorama.` : base;
   }
+
+  // How far the panorama is tied to the map (server.js, linkOf), in a line and a
+  // longer explanation. Panoramas stitched before this was recorded say nothing.
+  const UNLINKED_WHY = {
+    'single-photo': 'A single photo cannot be placed on the map yet.',
+    'no-position': 'The photos do not say where they were taken.',
+    'no-heading': 'The photos do not say which way the camera pointed, so north is not known. Photos sent through some apps lose this; the originals from the phone keep it.',
+    'headings-disagree': 'The photos disagree about which way the camera pointed, so north is not known.',
+    'no-pose': 'Its place on the map could not be worked out.',
+    'pin-moved': 'Its pin was moved, and the landmarks marked before do not fit from the new spot. Link it to the map again.',
+  };
+  // Why a roughly linked panorama's place could not be checked against the survey (pipeline/fit.py).
+  const unsure = 'The surveyed streets could not be lined up with the picture surely enough, so proposals are not drawn on it.';
+  const NOT_FITTED_WHY = {
+    'not-fitted': 'Not yet checked against a survey, so things from the map cannot be drawn in place.',
+    'fit-halves-disagree': unsure, 'fit-nothing-stands-out': unsure, 'fit-best-at-the-edge-of-the-search': unsure,
+    'fit-too-little-surveyed': 'Too few surveyed street edges are near it to check its place, so proposals are not drawn on it.',
+    'fit-too-little-in-view': 'Too few surveyed street edges are in view to check its place, so proposals are not drawn on it.',
+    'fit-no-survey-here': 'There is no survey for this place, so proposals cannot be drawn on it.',
+  };
+  // Why there is no picture with proposals on a panorama whose place is known.
+  const NOT_DRAWN_WHY = {
+    'nothing-in-view': 'Nothing voted in or voted away is near enough to see from here.',
+    'all-hidden': 'Everything voted in or voted away near here is hidden behind the ground or a building.',
+    'no-blender': 'Blender is not installed on the server, so proposals were not drawn.',
+    failed: 'Drawing the proposals failed.',
+  };
+  const day = (iso) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  function afterLine(p) {
+    const a = p.after;
+    if (!a || a.why === 'votes-unavailable') return null;   // unread votes are passed over in silence
+    return a.drawn ? `Proposals drawn from the votes on ${day(a.drawnAt)}.` : NOT_DRAWN_WHY[a.why] || NOT_DRAWN_WHY.failed;
+  }
+  function linkLines(p) {
+    const link = p.link;
+    if (!link) return null;
+    if (link.status === 'unlinked') {
+      const lines = [UNLINKED_WHY[link.why] || UNLINKED_WHY['no-pose'], 'You can still look around and place objects in it.'];
+      if (p.canLink) lines.push('To link it yourself, open it and choose "Link to the map".');
+      return { title: 'Not linked to the map', lines };
+    }
+    const lines = [];
+    const within = link.positionErrorM ? `, to within about ${Math.max(1, Math.round(link.positionErrorM))} m` : '';
+    lines.push(link.positionFrom === 'gps' ? `Position from the photos${within}.` : 'Position from the pin: the photos do not say where they were taken.');
+    if (link.headingSpreadDeg != null) lines.push(`North from the phone's compass; the photos agree to within about ${Math.max(1, Math.round(link.headingSpreadDeg))}°.`);
+    if (link.sunAgrees === true) lines.push('The sun is where it should be for that time and place.');
+    if (link.pinAwayM) lines.push(`The photos say they were taken ${distance(link.pinAwayM)} from this pin.`);
+    if (link.headingFrom === 'skyline') lines.push('North from its skyline, matched to the surveyed buildings.');
+    if (link.headingFrom === 'tap') lines.push(link.landmarks > 1 ? `North from ${link.landmarks} landmarks someone marked in it and on the map.` : 'North from a landmark someone marked in it and on the map.');
+    if (link.positionFrom === 'tap') { lines.shift(); lines.unshift('Position from the pin, shifted to where the marked landmarks agree.'); }
+    if (link.status === 'linked' && link.by === 'tap') {
+      lines.push('Linked on that match. It could not be checked against the surveyed streets, so things drawn from the map may sit a little off.');
+      if (afterLine(p)) lines.push(afterLine(p));
+    } else if (link.status === 'linked') {
+      lines.length = 0;
+      if (link.headingFrom === 'tap') lines.push(link.landmarks > 1 ? `North first from ${link.landmarks} landmarks someone marked.` : 'North first from a landmark someone marked.');
+      lines.push('Its place and north were checked against the surveyed streets: their edges line up with the picture.');
+      if (afterLine(p)) lines.push(afterLine(p));
+    } else {
+      lines.push(NOT_FITTED_WHY[link.why] || NOT_FITTED_WHY['not-fitted']);
+    }
+    return { title: link.status === 'linked' ? 'Linked to the map' : 'Roughly linked to the map', lines };
+  }
+  // 840 -> "840 m", 12400 -> "12 km".
+  const distance = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${Math.round(m / 1000)} km`);
 
   // The uploaded photos in order, with a marked gap wherever neighbours share nothing.
   // closed: the last photo also fails to meet the first (a full circle with gaps).
@@ -230,13 +328,17 @@
 
   function card(p, popup) {
     const title = p.title || 'Untitled panorama';
-    const box = el('div', { className: 'card' }, el('h3', { textContent: title }));
-    guardClicks(box);
-    const edit = el('button', { className: 'btn quiet plain', type: 'button', textContent: 'Edit' });
-    edit.onclick = () => {
+    const openEdit = () => {
       popup.setContent(editForm(p, popup));
       popup.getElement().querySelector('input[type="text"]').focus();
     };
+    // Pointing at the title (or reaching it with the keyboard) brings up a way to edit it.
+    const editTitle = el('button', { className: 'title-edit', type: 'button', textContent: 'Edit', title: 'Edit this panorama\'s name or photos' });
+    editTitle.onclick = openEdit;
+    const box = el('div', { className: 'card' }, el('h3', { className: 'titled' }, el('span', { textContent: title }), editTitle));
+    guardClicks(box);
+    const edit = el('button', { className: 'btn quiet plain', type: 'button', textContent: 'Edit' });
+    edit.onclick = openEdit;
     const remove = el('button', { className: 'btn quiet', type: 'button', textContent: 'Delete' });
     remove.onclick = async () => {
       if (!confirm(`Delete "${title}" and its photos?`)) return;
@@ -277,9 +379,23 @@
       box.append(note);
       if (p.gaps) {
         // Black areas in the panorama are gaps whose width was guessed.
+        const viewHere = el('button', { className: 'btn quiet plain view-here', type: 'button', textContent: 'View here', title: 'Open the panorama on its Photos view, to see these full size' });
+        viewHere.onclick = async () => {
+          if (viewHere.disabled) return;
+          viewHere.disabled = true;
+          await openViewer(p, preview.querySelector('img'), 'photos');
+          viewHere.disabled = false;
+        };
         box.append(el('details', { className: 'meta gaps-note' },
-          el('summary', { textContent: 'Show where photos are missing' }), gapStrip(p, true),
-          el('span', { textContent: 'Open the panorama and choose Photos to see these full size.' })));
+          el('summary', { textContent: 'Show where photos are missing' }), gapStrip(p, true), viewHere));
+      }
+      const link = linkLines(p);
+      if (link) {
+        // While a marked landmark is being worked out, the popup says so; once linked it says so in green.
+        const beingLinked = !!p.drawing && p.link.headingFrom === 'tap' && p.link.status !== 'linked';
+        box.append(el('details', { className: `meta link-note ${beingLinked ? 'linking' : p.link.status}` }, el('summary', { textContent: beingLinked ? 'Linking to the map…' : link.title }),
+          ...link.lines.map((line) => el('div', { textContent: line }))));
+        if (locked(p) && !p.drawing) box.append(movePinButton(p, popup));
       }
       box.append(el('div', { className: 'row' }, el('div', { className: 'actions' }, remove, edit), open));
     } else if (p.status === 'failed' && p.gaps) {
@@ -326,18 +442,97 @@
     return box;
   }
 
+  // The last pin move can be taken back, with the button beside Drop pin or with Ctrl/Cmd+Z:
+  // the pin returns to where it was, and a panorama that was linked is linked as before.
+  let lastMoved = null;
+  const undoButton = document.getElementById('undo-move');
+  async function undoMove() {
+    const id = lastMoved;
+    if (!id || undoButton.disabled) return;
+    undoButton.disabled = true;
+    const res = await fetch(`/api/panoramas/${id}/move/undo`, { method: 'POST' }).catch(() => null);
+    const answer = res ? await res.json().catch(() => ({})) : {};
+    undoButton.disabled = false;
+    if (res && !res.ok && res.status !== 409) return hint(answer.error || 'The pin could not be moved back.', true);
+    if (!res) return hint('The pin could not be moved back. Is the server still running?', true);
+    lastMoved = null;
+    undoButton.hidden = true;
+    hint(res.ok ? 'Pin moved back.' : answer.error || 'There is no pin move to undo.', !res.ok);
+    refresh();
+  }
+  undoButton.onclick = undoMove;
+  document.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() !== 'z' || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || !lastMoved) return;
+    // In a box being typed in, the keys undo the typing; with a panorama open, they are not for the map.
+    if (e.target.closest('input, textarea, select, [contenteditable]') || !document.getElementById('viewer').hidden) return;
+    e.preventDefault();
+    undoMove();
+  });
+
+  // A panorama's pin can be picked up and put down somewhere else at any time: while it
+  // waits, while it is stitched, or after. The server works out what follows from the move.
+  // Once a panorama is linked to the map its pin stays put, so a slip of the hand cannot
+  // undo the link. "Move pin" in its popup unlocks it for one move.
+  const locked = (p) => p.status === 'done' && !!p.link && p.link.status === 'linked';
+  function movePinButton(p, popup) {
+    const b = el('button', { className: 'linkish move-pin', type: 'button', textContent: 'Move pin (pin will need to be relinked to map)' });
+    b.onclick = () => {
+      const entry = markers.get(p.id);
+      if (!entry) return;
+      entry.marker.dragging.enable();
+      map.closePopup(popup);
+      hint('Drag the pin to its new spot. Its link to the map will be worked out again from there.');
+    };
+    return b;
+  }
+  function movable(marker, p) {
+    const home = L.latLng(p.lat, p.lng);
+    let wasOpen = false;
+    marker.on('dragstart', () => {
+      const entry = markers.get(p.id);
+      if (entry) entry.carried = true;
+      wasOpen = marker.isPopupOpen();
+      marker.closePopup();
+    });
+    marker.on('dragend', async () => {
+      const to = marker.getLatLng();
+      const entry = markers.get(p.id);
+      const back = (why) => { marker.setLatLng(home); if (why) hint(why, true); };
+      try {
+        if (!inCity(to)) return back('Pins can only go inside New York City.');
+        const res = await fetch(`/api/panoramas/${p.id}/move`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lat: to.lat, lng: to.lng, unlink: locked(p) }) });
+        const answer = await res.json().catch(() => ({}));
+        if (!res.ok) return back(answer.error || 'The pin could not be moved.');
+        lastMoved = answer.canUndoMove ? p.id : null;   // the move that Undo and Ctrl/Cmd+Z take back
+        undoButton.hidden = !lastMoved;
+        hint(answer.drawing ? 'Pin moved. Working out its place on the map again…' : 'Pin moved.');
+      } catch {
+        back('The pin could not be moved.');
+      } finally {
+        if (locked(p)) marker.dragging.disable();      // unlocked for one move only
+        if (entry) entry.carried = false;
+        await refresh();
+        const now = markers.get(p.id);
+        if (wasOpen && now) now.marker.openPopup();
+      }
+    });
+  }
+
   function render(list) {
+    // The move that could be undone may have gone: the panorama deleted, stitched again or linked since.
+    if (lastMoved && !(list.find((x) => x.id === lastMoved) || {}).canUndoMove) { lastMoved = null; undoButton.hidden = true; }
     const seen = new Set();
     readyAt.clear();
     for (const p of list) {
       seen.add(p.id);
       if (p.readyAt) readyAt.set(p.id, p.readyAt);
       const entry = markers.get(p.id);
-      const signature = `${p.status}|${p.stage}|${p.title}|${p.rev}`;
-      if (entry && entry.signature === signature) continue;
+      const signature = `${p.status}|${p.stage}|${p.title}|${p.rev}|${p.drawing || ''}|${p.link ? p.link.status : ''}|${p.lat},${p.lng}`;
+      if (entry && (entry.signature === signature || entry.carried)) continue;   // a pin in someone's hand is left alone
       const wasOpen = entry && entry.marker.isPopupOpen();
       if (entry) entry.marker.remove();
-      const marker = steady(L.marker([p.lat, p.lng], { icon: pinIcon(p.status), title: p.title || 'Panorama', keyboard: true })).addTo(map);
+      const marker = steady(L.marker([p.lat, p.lng], { icon: pinIcon(p.status), title: locked(p) ? p.title || 'Panorama' : `${p.title || 'Panorama'} (drag to move this pin)`, keyboard: true, draggable: !locked(p), autoPan: true })).addTo(map);
+      movable(marker, p);
       marker.bindPopup('', { closeButton: true, minWidth: 300, autoPan: false });
       fitOnPage(marker.getPopup());
       // Rebuild on every open so a half-finished edit never lingers.
@@ -356,7 +551,8 @@
     document.getElementById('count').textContent =
       `${ready} ${ready === 1 ? 'panorama' : 'panoramas'}` + (working ? ` · ${working} stitching` : '');
     clearTimeout(pollTimer);
-    if (working) pollTimer = setTimeout(refresh, 2000);
+    // A panorama being linked or drawn on is watched too, so its popup changes when it is done.
+    if (working || list.some((p) => p.drawing)) pollTimer = setTimeout(refresh, working ? 2000 : 4000);
   }
 
   async function refresh() {
@@ -599,12 +795,13 @@
   const hintLine = document.getElementById('hint');
   const hintText = hintLine.textContent;
   let hintTimer = null;
-  function outsideCity() {
-    hintLine.textContent = 'Pins can only go inside New York City.';
-    hintLine.classList.add('warn');
+  function hint(text, warn = false) {
+    hintLine.textContent = text;
+    hintLine.classList.toggle('warn', warn);
     clearTimeout(hintTimer);
     hintTimer = setTimeout(() => { hintLine.textContent = hintText; hintLine.classList.remove('warn'); }, 3000);
   }
+  const outsideCity = () => hint('Pins can only go inside New York City.', true);
 
   // Put the new-panorama pin and its form at a spot on the map.
   function offerPin(latlng, name = '') {
@@ -783,7 +980,14 @@
   let current = null;
   let returnFocus = null;
 
-  function showSphere(p) {
+  // Whether the open panorama is shown with the voted proposals drawn on it. Objects are
+  // placed on the panorama as photographed only, so the planner is left out of that view.
+  let showingAfter = false;
+  // While a landmark is being marked, clicks in the panorama choose it, so the planner is left out too.
+  let linking = null;
+  const pictureOf = (p) => (showingAfter && p.afterUrl ? p.afterUrl : p.panoUrl);
+
+  function showSphere(p, look = null) {
     const holder = el('div');
     stage.append(holder);
     // Without stored geometry, treat the image as a full-circle strip.
@@ -796,7 +1000,7 @@
       return Math.max(30, Math.min(100, v.haov, widest * 0.97));
     };
     const options = {
-      type: 'equirectangular', panorama: p.panoUrl, autoLoad: true, showFullscreenCtrl: false,
+      type: 'equirectangular', panorama: pictureOf(p), autoLoad: true, showFullscreenCtrl: false,
       keyboardZoom: false,   // the viewer zooms on Shift and Ctrl, which fires on shortcuts like Cmd+Shift+4
       doubleClickZoom: false, // two quick clicks, common when placing or selecting objects, used to zoom in
       haov: v.haov, vaov: v.vaov, vOffset: v.voffset, pitch: v.voffset,
@@ -804,11 +1008,13 @@
       hfov: fit(), maxHfov: fit(), minHfov: 20, backgroundColor: [0.05, 0.07, 0.08],
     };
     if (!full) Object.assign(options, { minYaw: -v.haov / 2, maxYaw: v.haov / 2 });
+    // Switching between the photo and the proposals keeps looking the same way.
+    if (look) Object.assign(options, { yaw: look.yaw, pitch: look.pitch, hfov: Math.min(look.hfov, fit()) });
     const pano = pannellum.viewer(holder, options);
     const onResize = () => pano.setHfovBounds([20, fit()]);
     window.addEventListener('resize', onResize);
     // Placing objects needs to know where the horizon is, which only stitched panoramas record.
-    const planner = p.view.type === 'sphere' ? Planner.attach({
+    const planner = p.view.type === 'sphere' && !(showingAfter && p.afterUrl) && !linking ? Planner.attach({
       holder, pano, view: { ...v, horizon: p.horizon }, ground: p.ground || null, objects: p.objects || [],
       onChange: (objects) => {
         p.objects = objects;
@@ -818,12 +1024,42 @@
       },
     }) : null;
     window.__planner = planner;   // handle for automated tests
+    // A compass in the corner, for panoramas whose north is known. Its needle's red end
+    // points north as seen on screen, so it turns as the view turns.
+    const north = p.link && Number.isFinite(p.link.headingDeg) ? p.link.headingDeg : null;
+    let compass = null, compassFrame = 0;
+    if (north != null) {
+      const rough = p.link.status !== 'linked';
+      const facing = el('span', { className: 'compass-facing' });
+      const rose = el('div', { className: 'compass-rose' });
+      rose.innerHTML = '<svg viewBox="-50 -50 100 100" aria-hidden="true"><circle r="46" class="rim"/><path class="north" d="M0 -27 L8 0 L-8 0 Z"/><path class="south" d="M0 27 L8 0 L-8 0 Z"/><text y="-36" class="n">N</text><text x="36" class="l">E</text><text y="37" class="l">S</text><text x="-36" class="l">W</text></svg>';
+      compass = el('div', { className: `compass${rough ? ' rough' : ''}`, role: 'img' }, rose, facing);
+      holder.append(compass);
+      const NAMES = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
+      let last = null;
+      const turn = () => {
+        compassFrame = requestAnimationFrame(turn);
+        if (holder.hidden) return;
+        const looking = (((north + pano.getYaw()) % 360) + 360) % 360;
+        if (last != null && Math.abs(looking - last) < 0.05) return;
+        last = looking;
+        rose.style.transform = `rotate(${-looking}deg)`;
+        rose.querySelectorAll('text').forEach((t) => t.setAttribute('transform', `rotate(${looking} ${t.getAttribute('x') || 0} ${t.getAttribute('y') || 0})`));
+        const name = NAMES[Math.round(looking / 45) % 8];
+        facing.textContent = `${Math.round(looking) % 360}°`;
+        compass.setAttribute('aria-label', `Compass: looking ${name}${rough ? ', roughly' : ''}`);
+        compass.title = `Looking ${name}${rough ? ' (north is only roughly known for this panorama)' : ''}`;
+      };
+      turn();
+    }
     return {
       ready: new Promise((resolve) => { pano.on('load', resolve); pano.on('error', resolve); }),
+      look: () => ({ yaw: pano.getYaw(), pitch: pano.getPitch(), hfov: pano.getHfov() }),
+      pano, holder,
       hide: () => { holder.hidden = true; },
       // The window may have been resized while this view was hidden.
       show: () => { holder.hidden = false; pano.resize(); onResize(); },
-      destroy: () => { window.removeEventListener('resize', onResize); if (planner) planner.destroy(); pano.destroy(); holder.remove(); },
+      destroy: () => { cancelAnimationFrame(compassFrame); window.removeEventListener('resize', onResize); if (planner) planner.destroy(); pano.destroy(); holder.remove(); },
     };
   }
 
@@ -832,7 +1068,7 @@
     stage.append(holder);
     const box = [[0, 0], [p.height, p.width]];
     const flat = L.map(holder, { crs: L.CRS.Simple, minZoom: -6, zoomSnap: 0.25, attributionControl: false, maxBounds: box, maxBoundsViscosity: 0.8 });
-    const image = L.imageOverlay(p.panoUrl, box).addTo(flat);
+    const image = L.imageOverlay(pictureOf(p), box).addTo(flat);
     flat.fitBounds(box);
     flat.setMinZoom(flat.getZoom() - 0.5);
     return {
@@ -849,7 +1085,34 @@
   function showPhotos(p) {
     const closed = p.status === 'done';   // a finished circle also has a gap from the last photo back to the first
     const row = el('div', { className: 'photo-row' });
-    const gap = () => el('div', { className: 'gap' }, el('strong', { textContent: 'Missing' }), el('span', { textContent: 'No overlap between these photos. Take more here.' }));
+    // Each box is a button: it takes the missing photos and stitches the panorama again with them.
+    const picker = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/heic,image/heif,image/tiff,.heic,.heif', multiple: true, hidden: true });
+    picker.onchange = async () => {
+      const files = [...picker.files];
+      picker.value = '';
+      if (!files.length) return;
+      const room = MAX - p.photoCount;
+      if (files.length > room) return alert(room > 0 ? `This panorama has ${p.photoCount} photos, so you can add at most ${room} more.` : `This panorama already has the maximum of ${MAX} photos.`);
+      const placed = (p.objects || []).length;
+      if (!confirm(`Add ${files.length === 1 ? 'this photo' : `these ${files.length} photos`} and stitch the panorama again?${placed ? '\n\nStitching again changes the panorama, so the objects placed in it will be removed.' : ''}`)) return;
+      const body = new FormData();
+      files.forEach((f) => body.append('photos', f, f.name));
+      row.querySelectorAll('button.gap').forEach((b) => { b.disabled = true; b.querySelector('span').textContent = 'Uploading…'; });
+      try {
+        await send('PATCH', `/api/panoramas/${p.id}`, body, el('i'));   // no progress bar here
+        closeViewer();
+        await refresh();
+        markers.get(p.id)?.marker.openPopup();   // its popup shows the stitching
+      } catch (text) {
+        row.querySelectorAll('button.gap').forEach((b) => { b.disabled = false; b.querySelector('span').textContent = 'No overlap between these photos. Click to upload missing photo.'; });
+        alert(text);
+      }
+    };
+    const gap = () => {
+      const b = el('button', { className: 'gap', type: 'button' }, el('strong', { textContent: 'Missing' }), el('span', { textContent: 'No overlap between these photos. Click to upload missing photo.' }));
+      b.onclick = () => picker.click();
+      return b;
+    };
     const loading = [];
     let number = 0;
     p.gaps.forEach((group, i) => {
@@ -863,7 +1126,7 @@
     if (closed) row.append(gap());
     const gaps = p.gaps.length - (closed ? 0 : 1);
     const holder = el('div', { className: 'photo-view' },
-      el('p', { textContent: `Your photos in order, left to right. ${gaps} ${gaps === 1 ? 'box marks a spot' : 'boxes mark spots'} where neighbouring photos share nothing.` }), row);
+      el('p', { textContent: `Your photos in order, left to right. ${gaps} ${gaps === 1 ? 'box marks a spot' : 'boxes mark spots'} where neighbouring photos share nothing.` }), row, picker);
     stage.append(holder);
     // Pick the photo height at which the whole sequence fits across the screen, so every
     // gap is in sight at once. Very long sequences stop shrinking and scroll sideways.
@@ -901,6 +1164,502 @@
     };
     if (slide) requestAnimationFrame(() => requestAnimationFrame(() => { if (!viewer.hidden) swap(); }));
     else swap();
+  }
+
+  // ---------- the panorama with proposals ----------
+  const afterTools = document.getElementById('after-tools');
+  const afterToggle = document.getElementById('after-toggle');
+  const afterRedraw = document.getElementById('after-redraw');
+  let drawTimer = null;
+
+  function viewerNote(p) {
+    if (p.status !== 'done') return 'These photos do not all overlap, so they could not be joined into one panorama.';
+    if (showingAfter && p.afterUrl) return `${afterLine(p)} A drawing of what was voted for, not a photograph. Objects you placed are on the photo only.`;
+    const base = describe(p).replace(/\.$/, '');
+    if (p.drawing) return `${base}. ${p.drawing}…`;
+    if (p.canDraw && p.after && !p.after.drawn && afterLine(p)) return `${base}. ${afterLine(p)}`;
+    if (p.canDraw && p.link && p.link.status !== 'linked' && p.link.why !== 'not-fitted') return `${base}. ${NOT_FITTED_WHY[p.link.why] || ''}`;
+    return describe(p);
+  }
+  function afterControls(p) {
+    const can = p.status === 'done' && (p.canDraw || !!p.afterUrl || p.canLink);
+    afterTools.hidden = !can;
+    if (!can) return;
+    afterToggle.hidden = !p.afterUrl;
+    afterToggle.setAttribute('aria-pressed', String(showingAfter && !!p.afterUrl));
+    afterToggle.textContent = showingAfter && p.afterUrl ? 'Showing proposals' : 'Show proposals';
+    afterRedraw.hidden = !p.canDraw || !!linking;
+    if (linking) afterToggle.hidden = true;
+    afterRedraw.disabled = !!p.drawing;
+    afterRedraw.textContent = p.drawing ? 'Drawing…' : p.after ? 'Redraw' : 'Draw proposals';
+    afterRedraw.title = p.after && p.after.drawnAt ? `Last drawn ${day(p.after.drawnAt)}` : '';
+    linkStart.hidden = !p.canLink;
+    linkStart.disabled = !!p.drawing || !!linking;
+    linkStart.textContent = p.link && p.link.status === 'linked' ? 'Link again' : 'Link to the map';
+    document.getElementById('viewer-note').textContent = viewerNote(p);
+  }
+  // Build the open views again with the other picture, looking the same way.
+  function swapPicture() {
+    const mode = Object.keys(modeButtons).find((name) => modeButtons[name].getAttribute('aria-pressed') === 'true');
+    const look = views.sphere && views.sphere.look ? views.sphere.look() : null;
+    Object.values(views).forEach((view) => view.destroy());
+    views = {};
+    if (mode === 'sphere') views.sphere = showSphere(current, look);
+    else setMode(mode, false);
+    afterControls(current);
+  }
+  afterToggle.onclick = () => { showingAfter = !showingAfter; swapPicture(); };
+  // Ask for a new drawing, then watch until it is finished and show the result.
+  async function watchDrawing(id) {
+    clearTimeout(drawTimer);
+    const list = await fetch('/api/panoramas').then((r) => r.json()).catch(() => null);
+    const fresh = list && list.find((x) => x.id === id);
+    if (!current || current.id !== id || viewer.hidden) return;
+    if (fresh) Object.assign(current, fresh);
+    if (!fresh || fresh.drawing) {
+      afterControls(current);
+      drawTimer = setTimeout(() => watchDrawing(id), 3000);
+      return;
+    }
+    showingAfter = !!current.afterUrl;
+    swapPicture();
+    linkResult(current);
+    refresh();
+  }
+  afterRedraw.onclick = async () => {
+    const p = current;
+    afterRedraw.disabled = true;
+    const res = await fetch(`/api/panoramas/${p.id}/redraw`, { method: 'POST' }).catch(() => null);
+    if (!res || !res.ok) {
+      const body = res ? await res.json().catch(() => ({})) : {};
+      alert(body.error || 'Could not ask for a new drawing. Is the server still running?');
+      afterRedraw.disabled = false;
+      return;
+    }
+    Object.assign(p, await res.json());
+    afterControls(p);
+    drawTimer = setTimeout(() => watchDrawing(p.id), 2000);
+  };
+
+  // ---------- linking by landmarks ----------
+  // The same thing is clicked in the panorama and on a map, in either order. With where the
+  // panorama stands, that says which way is north in it. One landmark far away is enough;
+  // two or more may be nearer. Objects already placed in the panorama stay: they are kept
+  // relative to the camera.
+  const linkStart = document.getElementById('link-start');
+  const linkPanel = document.getElementById('link-panel');
+  const linkStep = document.getElementById('link-step');
+  const linkMarks = document.getElementById('link-marks');
+  const linkMapBox = document.getElementById('link-map');
+  const linkSave = document.getElementById('link-save');
+  const linkMore = document.getElementById('link-more');
+  const linkAgain = document.getElementById('link-again');
+  const linkStatus = document.getElementById('link-status');
+  const MAX_LANDMARKS = 5;
+  let linkWaiting = null;   // the id of a panorama whose link has been sent and is being worked out
+  function say(text, kind = '', button = null) {
+    linkStatus.hidden = !text;
+    linkStatus.replaceChildren(el('span', { textContent: text || '' }), ...(button ? [button] : []));
+    linkStatus.className = `link-status ${kind}`.trim();
+  }
+  // The message shown while a link is worked out, with the way to call it off.
+  const LINKING = 'Linking this panorama to the map. This will take about a minute, you can close the panorama.';
+  function sayLinking(p) {
+    const stop = el('button', { className: 'bar-btn', type: 'button', textContent: 'Cancel link' });
+    stop.onclick = async () => {
+      stop.disabled = true;
+      const res = await fetch(`/api/panoramas/${p.id}/link/cancel`, { method: 'POST' }).catch(() => null);
+      const answer = res ? await res.json().catch(() => ({})) : {};
+      if (!res || !res.ok) {
+        // Too late: the link has been worked out. Whatever came of it is shown as usual.
+        if (res && res.status === 409) return watchDrawing(p.id);
+        stop.disabled = false;
+        return say(answer.error || 'Could not cancel the link. Is the server still running?', 'bad');
+      }
+      clearTimeout(drawTimer);
+      linkWaiting = null;
+      Object.assign(p, answer.panorama);
+      if (!answer.panorama.link) delete p.link;
+      linkBegin(answer.landmarks);         // back to the marks, as they were sent
+      refresh();
+    };
+    say(LINKING, '', stop);
+  }
+  // A landmark is a pair of points: one in the panorama (yaw, pitch) and one on the map (at).
+  // It is whole once it has both. Landmarks are numbered in the order they were begun.
+  const whole = (mark) => mark.yaw != null && !!mark.at;
+  const begun = (mark) => mark.yaw != null || !!mark.at;
+  const has = (mark, side) => (side === 'pano' ? mark.yaw != null : !!mark.at);
+  // Which landmark a click on one side ('pano' or 'map') belongs to: an earlier one that
+  // lacks that side (its point was taken off to be placed again); else the latest one,
+  // while it is still being marked; else, once every pair is complete, a new one.
+  // Nothing when there are already as many as can be marked.
+  function markFor(side) {
+    const marks = linking.marks, last = marks[marks.length - 1];
+    const gap = marks.slice(0, -1).find((mark) => !has(mark, side));
+    if (gap) return gap;
+    if (!whole(last)) return last;
+    if (marks.length >= MAX_LANDMARKS) {
+      say(`${MAX_LANDMARKS} landmarks is the most. Click one and choose Delete to mark a different one.`, 'bad');
+      return null;
+    }
+    marks.push({ yaw: null, at: null });
+    return marks[marks.length - 1];
+  }
+  // Take every marker off and put them back, numbered as the landmarks now stand.
+  function redrawMarks() {
+    closeMenu();
+    const pano = views.sphere && views.sphere.pano;
+    if (pano && pano.isLoaded()) for (let n = 1; n <= MAX_LANDMARKS; n++) pano.removeHotSpot(`landmark-${n}`);
+    linking.marks.forEach((mark, i) => {
+      if (mark.pin) { mark.pin.remove(); mark.pin = null; }
+      if (mark.yaw != null && linking.panoSpot) linking.panoSpot(i + 1, mark);
+      if (mark.at && linking.mapPin) linking.mapPin(i + 1, mark);
+    });
+  }
+  // The two choices that open above a marker when it is clicked without being dragged.
+  let markMenu = null;
+  function closeMenu() {
+    if (!markMenu) return;
+    if (markMenu.parentNode) markMenu.parentNode.style.zIndex = '';
+    markMenu.remove();
+    markMenu = null;
+  }
+  function openMenu(holder, mark, side) {
+    closeMenu();
+    const n = linking.marks.indexOf(mark) + 1;
+    const again = el('button', { type: 'button', textContent: 'Place again', title: `Take this point of landmark ${n} off; the next click ${side === 'pano' ? 'in the panorama' : 'on the map'} places it` });
+    const gone = el('button', { type: 'button', textContent: 'Delete', title: `Delete landmark ${n}, in the panorama and on the map` });
+    again.onclick = () => {
+      closeMenu();
+      if (side === 'pano') {
+        views.sphere.pano.removeHotSpot(`landmark-${n}`);
+        Object.assign(mark, { yaw: null, pitch: null });
+      } else {
+        if (mark.pin) mark.pin.remove();
+        Object.assign(mark, { pin: null, at: null });
+      }
+      say('');
+      linkShow();
+    };
+    gone.onclick = () => {
+      closeMenu();
+      if (mark.pin) mark.pin.remove();
+      mark.pin = null;
+      linking.marks.splice(n - 1, 1);
+      if (!linking.marks.length) linking.marks.push({ yaw: null, at: null });
+      redrawMarks();
+      say('');
+      linkShow();
+    };
+    markMenu = el('div', { className: 'mark-menu' }, again, gone);
+    // Presses on the choices are not for the map or the panorama underneath, nor a drag of the marker.
+    for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click']) markMenu.addEventListener(type, (e) => e.stopPropagation());
+    holder.append(markMenu);
+    holder.style.zIndex = '20';
+  }
+  document.addEventListener('pointerdown', (e) => { if (markMenu && !markMenu.contains(e.target)) closeMenu(); }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && markMenu) { closeMenu(); e.stopPropagation(); } }, true);
+
+  function linkShow() {
+    linkPanel.hidden = !linking;
+    linkMapBox.hidden = !linking;
+    viewer.classList.toggle('linking', !!linking);
+    modeFlat.disabled = modePhotos.disabled = !!linking;   // the landmark is marked in the Look around view
+    if (!linking) return;
+    const marks = linking.marks;
+    const done = marks.filter(whole).length;
+    // The landmark that still needs a point, if any: that is the one the words are about.
+    const now = marks.find((mark) => !whole(mark)) || marks[marks.length - 1];
+    const n = marks.indexOf(now) + 1;
+    const full = marks.length >= MAX_LANDMARKS;
+    linkStep.textContent = whole(now)
+      ? `${done === 1 ? 'One landmark is' : `${done} landmarks are`} marked. ${full ? '' : 'Click again, in the panorama or on the map, to start another. '}Drag a marker to adjust it, or click it to place it again or delete it. Then choose Link to map. A single landmark needs to be at least 30 m away; closer ones need a second in a different direction.`
+      : !begun(now)
+        ? `${marks.length > 1 ? `Landmark ${n}. ` : ''}Find something you can see in the panorama and also find on the map: the corner of a building, a tower, the end of a bridge. Far away is best. Click it in the panorama and on the map, in either order.`
+        : `Landmark ${n}: now click the same thing ${now.yaw != null ? 'on the map' : 'in the panorama. Drag to look around first'}.`;
+    linkMarks.replaceChildren(
+      el('span', { className: now.yaw != null ? 'done' : '', textContent: now.yaw != null ? '✓ Marked in the panorama' : '○ Not yet marked in the panorama' }), '   ',
+      el('span', { className: now.at ? 'done' : '', textContent: now.at ? '✓ Marked on the map' : '○ Not yet marked on the map' }));
+    // Every landmark that has been begun must have both its points before the link is sent.
+    linkSave.disabled = !done || marks.some((mark) => begun(mark) && !whole(mark));
+    linkMore.hidden = true;                // a click starts the next landmark; no button is needed
+    // Which landmark a click on each side would mark, so the pointer can wear its colour.
+    const nextOn = (side) => {
+      const gap = marks.slice(0, -1).findIndex((mark) => !has(mark, side));
+      const last = marks[marks.length - 1];
+      return gap >= 0 ? gap + 1 : !whole(last) ? marks.length : marks.length < MAX_LANDMARKS ? marks.length + 1 : 'none';
+    };
+    document.getElementById('viewer-stage').dataset.next = nextOn('pano');
+    linkMapBox.dataset.next = nextOn('map');
+    linkAgain.hidden = !marks.some(begun);
+    setTimeout(() => { if (linking && linking.map) (linking.map.resize || linking.map.invalidateSize).call(linking.map); if (views.sphere && views.sphere.pano) views.sphere.pano.resize(); }, 0);
+  }
+  // The linking map is drawn by MapLibre from OpenFreeMap's vector tiles: sharp at any
+  // zoom, and it can be tilted to show buildings raised to their heights. It is loaded
+  // the first time someone links. Where it cannot run (no WebGL), the flat Leaflet map
+  // below takes its place.
+  let maplibre = null;
+  const AERIAL_512 = 'https://orthos.its.ny.gov/arcgis/services/wms/Latest/MapServer/WMSServer?service=WMS&request=GetMap&version=1.1.1&layers=0,1,2,3&styles=&format=image/jpeg&srs=EPSG:3857&width=512&height=512&bbox={bbox-epsg-3857}';
+  // One button on the map. `press` is told to switch; `shown(on)` words the button.
+  const mapButton = (words, press) => {
+    const b = el('button', { className: 'ground-toggle', type: 'button' });
+    const box = el('div', { className: 'maplibregl-ctrl' }, b);
+    const shown = (on) => { b.textContent = words[on ? 1 : 0]; b.setAttribute('aria-pressed', String(on)); };
+    b.addEventListener('click', press);
+    return { onAdd: () => box, onRemove: () => box.remove(), shown };
+  };
+  async function linkMap() {
+    const mine = linking;
+    let m;
+    try {
+      maplibre = maplibre || await import('/vendor/maplibre/maplibre-gl.mjs');
+      if (linking !== mine) return;          // linking was left while the map was loading
+      m = new maplibre.Map({
+        container: linkMapBox, style: 'https://tiles.openfreemap.org/styles/liberty',
+        center: [current.lng, current.lat], zoom: 17, maxZoom: 21, maxPitch: 70,
+        attributionControl: false,   // added below, so the photographs' credit can come and go
+      });
+    } catch (e) {
+      if (linking === mine) linkMapFlat();
+      return;
+    }
+    linking.map = m;
+    const zoomer = new maplibre.NavigationControl({ visualizePitch: true });
+    const pinAt = (at, element) => new maplibre.Marker({ element }).setLngLat([at.lng, at.lat]).addTo(m);
+    pinAt(current, el('span', { className: 'link-here', title: 'This panorama\'s pin' }));
+
+    // Tilted, buildings stand up; flat, they are outlines, so a corner can be clicked exactly.
+    const tilted = () => m.getPitch() > 5;
+    const raise = mapButton(['3D', 'Flat'], () => m.easeTo({ pitch: tilted() ? 0 : 55, duration: 600 }));
+    let photo = false;   // opens on the street map
+    const ground = mapButton(['Show aerial photos', 'Show street map'], () => {
+      photo = !photo;
+      dress();
+    });
+    let ready = false;
+    // The photographs are credited only while they can be seen.
+    let credit = null, credited = null;
+    function dress() {
+      if (credited !== photo) {
+        if (credit) { m.removeControl(credit); m.removeControl(zoomer); }
+        credit = new maplibre.AttributionControl({ compact: false, customAttribution: photo ? AERIAL_CREDIT : undefined });
+        m.addControl(credit, 'bottom-right');
+        m.addControl(zoomer, 'bottom-right');   // after the credit, so the credit keeps the bottom edge
+        credited = photo;
+      }
+      raise.shown(tilted());
+      ground.shown(photo);
+      if (!ready) return;
+      m.setPaintProperty('aerial', 'raster-opacity', photo ? 1 : 0);   // unseen but loading until asked for
+      if (m.getLayer('building-3d')) m.setLayoutProperty('building-3d', 'visibility', tilted() ? 'visible' : 'none');
+    }
+    m.addControl(ground, 'top-right');
+    m.addControl(raise, 'top-right');
+    dress();
+    m.on('load', () => {
+      m.addSource('aerial', {
+        type: 'raster', tiles: [AERIAL_512], tileSize: 512, maxzoom: 19,
+      });
+      // Under the raised buildings and the names, over everything else.
+      m.addLayer({ id: 'aerial', type: 'raster', source: 'aerial', paint: { 'raster-opacity': 0, 'raster-fade-duration': 0 } }, m.getLayer('building-3d') ? 'building-3d' : undefined);
+      ready = true;
+      dress();
+    });
+    m.on('pitch', dress);
+    // The style names a few icons its own icon sheet lacks; draw nothing for those.
+    m.setMissingStyleImageResolver((id) => { if (!m.hasImage(id)) m.addImage(id, { width: 1, height: 1, data: new Uint8Array(4) }); });
+
+    // A spot on the side or roof of a raised building would land on the ground behind it.
+    const onBuilding = (point) => {
+      if (!tilted() || !m.getLayer('building-3d') || !m.queryRenderedFeatures(point, { layers: ['building-3d'] }).length) return false;
+      say('That spot is on a raised building, so its place on the ground is not clear. Use where the landmark meets the ground, or press Flat and mark it from above.', 'bad');
+      return true;
+    };
+    // Every marker has its own number and colour, the same in the panorama and on the map.
+    // It can be dragged to a better spot until Link to map is pressed; a click on it
+    // without a drag opens its two choices.
+    const mapPin = linking.mapPin = (n, mark) => {
+      const face = el('span', { className: `landmark-number mark-${n}`, textContent: String(n), title: 'Drag to adjust, or click for more', role: 'img', ariaLabel: `Landmark ${n} on the map` });
+      const pin = mark.pin = new maplibre.Marker({ draggable: true, element: face }).setLngLat([mark.at.lng, mark.at.lat]).addTo(m);
+      let down = null;
+      face.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+      face.addEventListener('pointerup', (e) => {
+        if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) <= 3) openMenu(face, mark, 'map');
+        down = null;
+      });
+      pin.on('dragstart', closeMenu);
+      pin.on('dragend', () => {
+        const to = pin.getLngLat();
+        if (onBuilding(m.project(to))) { pin.setLngLat([mark.at.lng, mark.at.lat]); return; }
+        say('');
+        mark.at = { lat: to.lat, lng: to.lng };
+        linkShow();
+      });
+    };
+    linking.marks.forEach((mark, i) => { if (mark.at && !mark.pin) mapPin(i + 1, mark); });   // marks handed back by a cancelled link
+    m.on('click', (e) => {
+      if (linking !== mine || e.originalEvent.target.closest('.landmark-number')) return;
+      if (onBuilding(e.point)) return;
+      say('');
+      const mark = markFor('map');
+      if (!mark) return;
+      mark.at = { lat: e.lngLat.lat, lng: e.lngLat.lng };
+      if (mark.pin) mark.pin.setLngLat([mark.at.lng, mark.at.lat]);
+      else mapPin(linking.marks.indexOf(mark) + 1, mark);
+      linkShow();
+    });
+  }
+  function linkMapFlat() {
+    const here = [current.lat, current.lng];
+    const m = linking.map = L.map(linkMapBox, { zoomSnap: 0.5 }).setView(here, 18);
+    groundToggle(m, L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19, maxZoom: 22, attribution: '&copy; OpenStreetMap contributors' }).addTo(m), 'topright');
+    L.circleMarker(here, { radius: 7, color: '#fff', weight: 2, fillColor: '#1e6fd9', fillOpacity: 1 }).addTo(m).bindTooltip('This panorama\'s pin');
+    const mapPin = linking.mapPin = (n, mark) => {
+      mark.pin = L.marker(mark.at, { draggable: true, title: 'Drag to adjust, or click for more', icon: L.divIcon({ className: '', html: `<span class="landmark-number mark-${n}">${n}</span>`, iconSize: [24, 24], iconAnchor: [12, 12] }), alt: `Landmark ${n} on the map` }).addTo(m);
+      mark.pin.on('dragstart', closeMenu);
+      mark.pin.on('dragend', () => { const to = mark.pin.getLatLng(); mark.at = { lat: to.lat, lng: to.lng }; linkShow(); });
+      mark.pin.on('click', () => openMenu(mark.pin.getElement().firstChild, mark, 'map'));
+    };
+    linking.marks.forEach((mark, i) => { if (mark.at && !mark.pin) mapPin(i + 1, mark); });
+    m.on('click', (e) => {
+      say('');
+      const mark = markFor('map');
+      if (!mark) return;
+      mark.at = { lat: e.latlng.lat, lng: e.latlng.lng };
+      if (mark.pin) mark.pin.setLatLng(mark.at);
+      else mapPin(linking.marks.indexOf(mark) + 1, mark);
+      linkShow();
+    });
+  }
+  // A click, not a drag, in the panorama marks a landmark's direction. Each numbered spot
+  // can then be dragged to a better place until Link to map is pressed, and a click on
+  // it without a drag opens its two choices.
+  function watchPanorama() {
+    const { pano, holder } = views.sphere;
+    const spot = (n, mark) => ({
+      id: `landmark-${n}`, pitch: mark.pitch, yaw: mark.yaw, cssClass: `pnlm-hotspot landmark-spot mark-${n}`,
+      createTooltipFunc: (div) => {
+        div.append(String(n));
+        div.title = 'Drag to adjust, or click for more';
+        for (const type of ['mousedown', 'touchstart']) div.addEventListener(type, (e) => e.stopPropagation());
+        div.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();           // the panorama is not to turn, nor take this for a new click
+          if (e.target.closest('.mark-menu')) return;
+          e.preventDefault();
+          let frame = null, last = e, dragged = false;
+          const place = () => {
+            frame = null;
+            const [pitch, yaw] = pano.mouseEventToCoords(last);
+            if (!linking || !Number.isFinite(yaw) || !Number.isFinite(pitch)) return;
+            Object.assign(mark, { yaw, pitch });
+            pano.removeHotSpot(`landmark-${n}`);
+            pano.addHotSpot(spot(n, mark));
+          };
+          const move = (ev) => {
+            if (!dragged && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) <= 3) return;
+            if (!dragged) closeMenu();
+            dragged = true;
+            last = ev;
+            if (!frame) frame = requestAnimationFrame(place);
+          };
+          window.addEventListener('pointermove', move);
+          window.addEventListener('pointerup', (ev) => {
+            window.removeEventListener('pointermove', move);
+            if (frame) cancelAnimationFrame(frame);
+            if (dragged) { last = ev; place(); linkShow(); } else if (linking) openMenu(div, mark, 'pano');
+          }, { once: true });
+        });
+      },
+    });
+    const mine = linking;
+    linking.panoSpot = (n, mark) => pano.addHotSpot(spot(n, mark));
+    // Marks handed back by a cancelled link go back on, once the panorama is there to hold them.
+    const putBack = () => { if (linking === mine) mine.marks.forEach((mark, i) => { if (mark.yaw != null) pano.addHotSpot(spot(i + 1, mark)); }); };
+    if (pano.isLoaded()) putBack();
+    else pano.on('load', putBack);
+    let down = null;
+    holder.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+    holder.addEventListener('pointerup', (e) => {
+      const from = down;
+      down = null;
+      if (!linking || !from || Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 6 || e.target.closest('.pnlm-hotspot')) return;
+      const [pitch, yaw] = pano.mouseEventToCoords(e);
+      if (!Number.isFinite(yaw)) return;
+      say('');
+      const mark = markFor('pano');
+      if (!mark) return;
+      const n = linking.marks.indexOf(mark) + 1;
+      if (mark.yaw != null) pano.removeHotSpot(`landmark-${n}`);
+      Object.assign(mark, { yaw, pitch });
+      pano.addHotSpot(spot(n, mark));
+      linkShow();
+    });
+  }
+  function clearMarks() {
+    linking.marks = [{ yaw: null, at: null }].concat(linking.marks.map((mark) => ({ pin: mark.pin })));   // so their pins are taken off
+    redrawMarks();
+    linking.marks = [{ yaw: null, at: null }];
+  }
+  // `restore`: landmarks handed back by a cancelled link ([{yaw, pitch, lat, lng}]), put back as they were.
+  function linkBegin(restore) {
+    say('');
+    linking = { marks: Array.isArray(restore) && restore.length
+      ? restore.map((l) => ({ yaw: l.yaw, pitch: l.pitch || 0, at: { lat: l.lat, lng: l.lng } }))
+      : [{ yaw: null, at: null }] };
+    showingAfter = false;
+    const look = views.sphere && views.sphere.look ? views.sphere.look() : null;
+    Object.values(views).forEach((view) => view.destroy());
+    views = {};
+    linkShow();                            // the map takes its place beside the panorama before either is built
+    setMode('sphere', false);              // builds the view without the planner; marks the button
+    if (look) views.sphere.pano.lookAt(look.pitch, look.yaw, look.hfov, false);
+    watchPanorama();
+    linkMap();
+    afterControls(current);
+    linkShow();
+  }
+  function linkEnd() {
+    if (!linking) return;
+    closeMenu();
+    if (linking.map) linking.map.remove();
+    linking = null;
+    linkShow();
+    if (current && !viewer.hidden) swapPicture();   // back to the panorama with its planner
+  }
+  linkStart.onclick = () => linkBegin();
+  document.getElementById('link-cancel').onclick = linkEnd;
+  linkAgain.onclick = () => { clearMarks(); linkShow(); };
+  linkMore.onclick = () => { linking.marks.push({ yaw: null, at: null }); linkShow(); };
+  linkSave.onclick = async () => {
+    const p = current;
+    const landmarks = linking.marks.filter(whole).map((mark) => ({ yaw: mark.yaw, pitch: mark.pitch, lat: mark.at.lat, lng: mark.at.lng }));
+    linkSave.disabled = true;
+    const res = await fetch(`/api/panoramas/${p.id}/link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ landmarks }) }).catch(() => null);
+    if (!res || !res.ok) {
+      const answer = res ? await res.json().catch(() => ({})) : {};
+      linkSave.disabled = false;
+      say(answer.error || 'Could not link the panorama. Is the server still running?', 'bad');
+      return;
+    }
+    Object.assign(p, await res.json());
+    linkEnd();
+    linkWaiting = p.id;
+    sayLinking(p);
+    afterControls(p);
+    refresh();                             // the pin's popup follows the linking too
+    drawTimer = setTimeout(() => watchDrawing(p.id), 2000);
+  };
+  // What to say in the panorama once the server has finished with a link that was sent.
+  function linkResult(p) {
+    if (linkWaiting !== p.id) return;
+    linkWaiting = null;
+    if (p.link && p.link.status === 'linked') {
+      const drawn = p.afterUrl ? ' The proposals voted for here are now drawn on it.' : p.after && !p.after.drawn && afterLine(p) ? ` ${afterLine(p)}` : '';
+      say(`Link successful!${drawn}`, 'ok');
+    } else {
+      say('The panorama could not be linked. Your landmarks are saved; try Link to the map again.', 'bad');
+    }
   }
 
   // ---------- opening and closing with a bloom ----------
@@ -942,14 +1701,22 @@
     moved.then(() => fadeAway(node, 120));
   }
 
-  async function openViewer(p, from = null) {
+  // `start`: 'photos' opens on the Photos view, where the panorama has one.
+  async function openViewer(p, from = null, start = null) {
     const turn = ++opening;
     current = p;
     origin = from;
     returnFocus = document.activeElement;
     document.getElementById('viewer-title').textContent = p.title || 'Untitled panorama';
-    const note = document.getElementById('viewer-note');
-    note.textContent = p.status === 'done' ? describe(p) : 'These photos do not all overlap, so they could not be joined into one panorama.';
+    // Every panorama opens as it was photographed; the proposals are one press away.
+    showingAfter = false;
+    const beingLinked = !!p.drawing && p.link && p.link.headingFrom === 'tap' && p.link.status !== 'linked';
+    if (beingLinked && p.canCancelLink) sayLinking(p);
+    else say(beingLinked ? LINKING : '');
+    if (beingLinked) linkWaiting = p.id;
+    document.getElementById('viewer-note').textContent = viewerNote(p);
+    afterControls(p);
+    if (p.drawing) drawTimer = setTimeout(() => watchDrawing(p.id), 2000);
     // Build the view in place but out of sight, and show it only once it has loaded.
     viewer.classList.add('preparing');
     viewer.hidden = false;
@@ -957,7 +1724,7 @@
     const stitched = p.status === 'done';
     modeSphere.hidden = modeFlat.hidden = !stitched;
     modePhotos.hidden = !p.gaps;
-    const mode = !stitched ? 'photos' : p.view.type === 'sphere' ? 'sphere' : 'flat';
+    const mode = !stitched || (start === 'photos' && p.gaps) ? 'photos' : p.view.type === 'sphere' ? 'sphere' : 'flat';
     setMode(mode, false);
     await Promise.race([views[mode].ready, new Promise((resolve) => setTimeout(resolve, 15000))]);
     // One more frame, so the loaded picture is actually drawn before it is revealed.
@@ -971,6 +1738,10 @@
   function closeViewer() {
     if (viewer.hidden) return;
     opening++;
+    clearTimeout(drawTimer);
+    if (linking) { if (linking.map) linking.map.remove(); linking = null; linkShow(); }
+    linkWaiting = null;
+    say('');
     const preparing = viewer.classList.contains('preparing');
     viewer.classList.remove('preparing');
     const stageBox = boxOf(stage);

@@ -306,6 +306,10 @@ def main():
     pano.paste(im, mask=im.getchannel("A"))
     pano = pano.crop((left, top, right, bottom))
     pano.save(work / "pano.jpg", quality=90)
+    # Which way the middle of the finished picture looks, in the stitch's own turn: a
+    # panorama that is not a full circle is cut to what the photos cover, so its middle
+    # is not always turn 0.
+    centre = 360 * ((left + right) / 2 / im.width - 0.5)
 
     json.dump({
         "mode": mode, "width": pano.width, "height": pano.height,
@@ -320,6 +324,18 @@ def main():
         "runs": [[data.get("used", list(range(n)))[i] for i in r] for r in runs],
         "used": data.get("used", list(range(n))), "dropped": data.get("dropped", []),
         "lens": {"hfov": round(fov, 2), "from": data.get("focal_from", "exif" if data.get("focal_from_exif") else "default")},
+        # Each photo used, in sweep order: where it sits in the finished picture (degrees
+        # right of its middle, and above the horizon) and what the phone recorded with
+        # it. pose.py works out from these where the panorama stands and which way is north.
+        "photos": [{
+            "upload": data.get("used", list(range(n)))[g],
+            "yaw": round(((pose[g]["y"] - centre + 180) % 360) - 180, 3),
+            "pitch": round(pose[g]["p"], 3),
+            "heading": (data.get("headings") or [None] * n)[g],
+            "place": (data.get("places") or [None] * n)[g],
+            "taken": (data.get("taken") or [None] * n)[g],
+            "utcOffset": (data.get("utcOffsets") or [None] * n)[g],
+        } for g in range(n)],
     }, open(work / "pano.json", "w"))
     for f in layers + [blended]:
         f.unlink()

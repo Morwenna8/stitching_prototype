@@ -2,7 +2,8 @@
 // Serves the map UI, accepts photo uploads for a map point, and stitches them:
 // pipeline/match.py works out the order of the photos, leaves out any that would not
 // help, and finds control points; pipeline/build.py aligns, renders and blends the
-// panorama with Hugin's command-line tools.
+// panorama with Hugin's command-line tools; pipeline/pose.py says where the panorama
+// stands and which way is north in it, from what the phone recorded with the photos.
 
 const express = require('express');
 const multer = require('multer');
@@ -10,6 +11,7 @@ const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
 const crypto = require('crypto');
+const os = require('os');
 const { spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -18,6 +20,14 @@ const PYTHON = process.env.PYTHON || 'python3';
 const DEPTH_MODEL = process.env.DEPTH_MODEL || path.join(ROOT, 'tools/models/depth_anything_v2_small.onnx');
 // Optional: names what is in the picture, so objects can replace trees, bushes and benches.
 const SEGMENT_MODEL = process.env.SEGMENT_MODEL || path.join(ROOT, 'tools/models/segformer_b2_ade.onnx');
+// Optional: draws proposals into a panorama (pipeline/render_scene.py). Not yet run by
+// the server; the path is checked at start-up so a missing copy is known early.
+const BLENDER = process.env.BLENDER || '/Applications/Blender.app/Contents/MacOS/Blender';
+// Where the votes are read from when proposals are drawn on a panorama: the address of
+// the Exit 12N votes API, or a saved copy of its submissions (a .json file).
+// Exit 12N's votes, through its public front address (exit12n: 70-deploy-the-prototype/50-shield-the-api/
+// production-endpoint.json). The run.app address behind it answers only that front, with 403 for anyone else.
+const VOTES = process.env.VOTES || 'https://exit12n-api-shield.eric-72c.workers.dev/api';
 const DATA = path.join(__dirname, 'data');
 const INCOMING = path.join(DATA, '_incoming');
 const INDEX = path.join(DATA, 'panoramas.json');
@@ -70,9 +80,12 @@ const dirOf = (id) => path.join(DATA, id);
 
 // ---------- helpers ----------
 
-function exec(cmd, args, { timeoutMs = 10 * 60 * 1000, onLine } = {}) {
+function exec(cmd, args, { timeoutMs = 10 * 60 * 1000, onLine, onStart } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    // With onStart the program gets a group of its own, so it can be stopped together with
+    // whatever it started (after.py starts Blender); onStart is handed the way to stop it.
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], detached: !!onStart });
+    if (onStart) onStart(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } });
     let out = '';
     const feed = (chunk) => {
       const text = chunk.toString();
@@ -229,6 +242,17 @@ async function stitchWithHugin(p) {
   lap('build');
   const meta = JSON.parse(await fsp.readFile(path.join(work, 'pano.json'), 'utf8'));
 
+  // Where the panorama stands and which way is north in it. Optional: when this step
+  // fails the panorama is simply not linked to the map.
+  let pose = null;
+  const pin = { lat: p.lat, lng: p.lng };   // the pin may be moved while the rest runs
+  const posed = await exec(PYTHON, [path.join(pipeline, 'pose.py'), work, `--pin=${pin.lat},${pin.lng}`]);
+  if (posed.code === 0) {
+    pose = await fsp.readFile(path.join(work, 'pose.json'), 'utf8').then(JSON.parse).catch(() => null);
+  } else {
+    console.warn(`Pose failed for ${p.id}: ${lastLine(posed.out)}`);
+  }
+
   // Terrain map for placing objects. Optional: without the model, or if this step
   // fails, the viewer falls back to a flat ground plane.
   let ground = null;
@@ -246,7 +270,84 @@ async function stitchWithHugin(p) {
     }
     lap('ground');
   }
-  return { ok: true, output: path.join(work, 'pano.jpg'), meta, ground, timing };
+  return { ok: true, output: path.join(work, 'pano.jpg'), meta, ground, pose, pin, timing };
+}
+
+// ---------- proposals drawn on the panorama ----------
+
+// Fit the panorama's pose to the survey and draw the voted proposals on it
+// (pipeline/after.py). Returns the pose as it now stands and a note of what was drawn.
+// The pose holds where the photos were taken, so it is handed over in a private
+// folder outside the served data, never written beside the panorama.
+async function drawAfter(p, pose) {
+  const dir = dirOf(p.id);
+  // A panorama whose photos give no heading can still be tried: its skyline may say which way it faces.
+  const noHeading = pose && pose.status === 'unlinked' && pose.position && ['no-heading', 'headings-disagree'].includes(pose.why);
+  if (!pose || !(['approximate', 'linked'].includes(pose.status) || (noHeading && fs.existsSync(DEPTH_MODEL)))) return { pose, after: null };
+  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'panorama-after-'));
+  try {
+    const poseFile = path.join(tmp, 'pose.json');
+    await fsp.writeFile(poseFile, JSON.stringify(pose));
+    const run = await exec(PYTHON, [path.join(__dirname, 'pipeline', 'after.py'), path.join(dir, 'pano.jpg'), poseFile, dir,
+      `--votes=${VOTES}`, `--blender=${BLENDER}`, `--work=${tmp}`, `--depth=${DEPTH_MODEL}`], {
+      timeoutMs: 40 * 60 * 1000,
+      onStart: (stop) => drawers.set(p.id, stop),
+      onLine: (line) => {
+        const m = /^stage (.+)/.exec(line);
+        if (m) update(p, p.status === 'done' ? { drawing: m[1] } : { stage: m[1] });
+      },
+    });
+    const fitted = await fsp.readFile(poseFile, 'utf8').then(JSON.parse).catch(() => pose);
+    const note = await fsp.readFile(path.join(dir, 'after.json'), 'utf8').then(JSON.parse).catch(() => null);
+    if (run.code === 0 && note) {
+      const { drawn, why, drawnAt, objects, zones, tally, votesFrom, report } = note;
+      const simplified = (report || []).filter((r) => r.drawnAs === 'simplified' || r.drawnAs === 'not drawn').length;
+      return { pose: fitted, after: { drawn: !!drawn, why, drawnAt, objects, zones, tally, votesFrom, simplified } };
+    }
+    // Nothing from an earlier drawing may stay beside a pose that no longer backs it.
+    for (const f of ['after.jpg', 'after.json']) await fsp.rm(path.join(dir, f), { force: true });
+    if (run.code === 3) return { pose: fitted, after: null };
+    if (!fs.existsSync(BLENDER)) return { pose: fitted, after: { drawn: false, why: 'no-blender' } };
+    if (run.code !== 4 && run.code !== null) console.warn(`Drawing proposals failed for ${p.id}: ${lastLine(run.out)}`);   // null: it was stopped
+    return { pose: fitted, after: { drawn: false, why: run.code === 4 ? 'votes-unavailable' : 'failed' } };
+  } finally {
+    drawers.delete(p.id);
+    await fsp.rm(tmp, { recursive: true, force: true });
+  }
+}
+// The drawings under way, by panorama, each as the way to stop it at once.
+const drawers = new Map();
+const jobs = new Map();      // the redraw under way for a panorama, as a promise of its end
+const stopDrawing = (p) => { const stop = drawers.get(p.id); if (stop) stop(); };
+const waitingToDraw = (p) => queue.some((job) => job.redraw && job.id === p.id);
+
+// Draw the proposals again on a finished panorama, from the votes as they stand now.
+async function redraw(p) {
+  if (!canPlace(p.pose)) { delete p.linkUndo; return update(p, { drawing: null }); }
+  await update(p, { drawing: p.drawing || 'Finding its place' });
+  const given = p.pose;
+  try {
+    const { pose, after } = await drawAfter(p, given);
+    if (p.pose !== given) {
+      // The pose was replaced meanwhile (the pin moved, or a link was sent or cancelled), so
+      // this drawing is of a place no longer claimed. Whoever replaced it may have queued
+      // another; if not, a panorama that had a drawing before gets one made again.
+      if (!waitingToDraw(p)) {
+        const had = !!(p.after && p.after.drawn);
+        for (const f of ['after.jpg', 'after.json']) await fsp.rm(path.join(dirOf(p.id), f), { force: true });
+        const again = had && canPlace(p.pose);
+        await update(p, { after: null, drawing: again ? 'Finding its place' : null, rev: (p.rev || 1) + 1 });
+        if (again) enqueue({ id: p.id, redraw: true });
+      }
+      return;
+    }
+    delete p.linkUndo;   // a link that has been worked out can no longer be cancelled
+    await update(p, { pose, link: linkOf(pose), after, drawing: null, rev: (p.rev || 1) + 1 });
+  } catch (err) {
+    console.error(err);
+    delete p.linkUndo;
+    await update(p, { drawing: null, after: { drawn: false, why: 'failed' } });
+  }
 }
 
 // Small copies of the uploaded photos, for showing which ones joined up and where the
@@ -261,6 +362,38 @@ async function photoThumbs(p) {
   }
 }
 
+// How far a panorama is tied to the map, for the popup: 'approximate' (position and
+// north known roughly, from the phone's readings), 'unlinked' (not tied to the map,
+// with the reason), and later 'linked' (fitted to a survey, its error measured). The
+// pose itself holds where the photos were taken, so only this summary is sent out.
+function linkOf(pose) {
+  if (!pose) return { status: 'unlinked', why: 'no-pose' };
+  const compass = pose.checks && pose.checks.compass;
+  const sun = pose.checks && pose.checks.sun;
+  return {
+    status: pose.status,
+    why: pose.why,
+    positionFrom: pose.position ? pose.position.from : null,
+    positionErrorM: pose.position ? pose.position.errorM : null,
+    pinAwayM: pose.position && (pose.notes || []).includes('pin-far') ? pose.position.pinAwayM : null,
+    headingSpreadDeg: compass ? compass.spreadDeg : null,
+    sunAgrees: sun && typeof sun.agrees === 'boolean' ? sun.agrees : null,
+    // The fit to the survey (pipeline/fit.py): how far its two halves put the same
+    // points apart, as a fraction of the picture, and how many points that was measured on.
+    // Where north comes from ('compass', 'skyline' or 'tap': a landmark a person marked), and
+    // whether the survey confirmed the pose ('fitted') or it stands on a person's word ('tap').
+    headingFrom: pose.headingDeg == null ? null : pose.headingFrom || 'compass',
+    // The compass direction of the picture's middle, for the viewer's compass. A direction says nothing of where.
+    headingDeg: pose.headingDeg == null || pose.status === 'unlinked' ? null : pose.headingDeg,
+    by: pose.status === 'linked' ? pose.from : null,
+    // Whether moving the pin changes where the panorama is taken to stand (photos with GPS say so themselves).
+    followsPin: !(((pose.checks && pose.checks.tap && pose.checks.tap.positionBefore) || (pose.checks && pose.checks.rough && pose.checks.rough.position) || pose.position || {}).from === 'gps'),
+    landmarks: pose.checks && pose.checks.tap ? (pose.checks.tap.landmarks || [1]).length : null,   // links made before several could be marked hold one
+    fitErrorUV: pose.status === 'linked' ? pose.errorUV : null,
+    fitCheckedOn: pose.status === 'linked' ? pose.checkedOn : null,
+  };
+}
+
 async function stitch(p, started) {
   // Recorded together with 'done', so the popup that announces the panorama has it.
   const took = () => ({ stitchSeconds: Math.round((Date.now() - started) / 100) / 10 });
@@ -269,10 +402,11 @@ async function stitch(p, started) {
 
   if (photos.length === 1) {
     const result = await publish(p, photos[0]);
-    return update(p, { status: 'done', stage: null, method: 'single', ...result, ...took() });
+    return update(p, { status: 'done', stage: null, method: 'single', link: { status: 'unlinked', why: 'single-photo' }, ...result, ...took() });
   }
 
   await update(p, { status: 'stitching', stage: 'Matching photos' });
+  for (const f of ['after.jpg', 'after.json']) await fsp.rm(path.join(dirOf(p.id), f), { force: true });
   const hugin = await stitchWithHugin(p);
   if (!hugin.ok) {
     await fsp.rm(path.join(dirOf(p.id), 'work'), { recursive: true, force: true });
@@ -288,7 +422,33 @@ async function stitch(p, started) {
   const result = await publish(p, hugin.output, { type: 'sphere', haov, vaov, voffset });
   // The work folder holds full-size copies of every photo; only the result is kept.
   await fsp.rm(path.join(dirOf(p.id), 'work'), { recursive: true, force: true });
-  return update(p, { status: 'done', stage: null, method: 'hugin', mode, assumedJoins, horizon, photosUsed, skipped, gaps, timing: hugin.timing, ground: hugin.ground, ...result, ...took() });
+  // Its place checked against the survey, and the voted proposals drawn on it. Optional:
+  // when any of it fails the panorama is still there, as it was photographed.
+  // A pin moved during stitching is caught up with before the drawing, and again after it.
+  let pin = hugin.pin;
+  const caughtUp = (pose) => {
+    if (p.lat === pin.lat && p.lng === pin.lng) return pose;
+    pin = { lat: p.lat, lng: p.lng };
+    return repose(pose, pin.lat, pin.lng);
+  };
+  const start = caughtUp(hugin.pose);
+  let placed = { pose: start, after: null };
+  try {
+    placed = await drawAfter(p, start);
+  } catch (err) {
+    console.warn(`Drawing proposals failed for ${p.id}: ${err.message}`);
+  }
+  const late = caughtUp(placed.pose);
+  let again = null;
+  if (late !== placed.pose) {
+    for (const f of ['after.jpg', 'after.json']) await fsp.rm(path.join(dirOf(p.id), f), { force: true });
+    placed = { pose: late, after: null };
+    if (canPlace(late)) {
+      enqueue({ id: p.id, redraw: true });
+      again = 'Finding its place';
+    }
+  }
+  return update(p, { status: 'done', stage: null, drawing: again, method: 'hugin', mode, assumedJoins, horizon, photosUsed, skipped, gaps, timing: hugin.timing, ground: hugin.ground, pose: placed.pose, link: linkOf(placed.pose), after: placed.after, ...result, ...took() });
 }
 
 // One job at a time: matching and blending both use every core.
@@ -298,9 +458,17 @@ async function pump() {
   if (busy) return;
   busy = true;
   while (queue.length) {
-    const id = queue.shift();
+    const job = queue.shift();
+    const id = job.id || job;
     const p = panoramas.find((x) => x.id === id);
     if (!p) continue;
+    if (job.redraw) {
+      const work = redraw(p);
+      jobs.set(p.id, work);
+      await work.catch((err) => console.error(err));
+      jobs.delete(p.id);
+      continue;
+    }
     running = { id, step: 'match', since: Date.now() };
     try {
       // How long the whole job took, from the first step to the finished panorama.
@@ -313,8 +481,8 @@ async function pump() {
   }
   busy = false;
 }
-function enqueue(id) {
-  queue.push(id);
+function enqueue(job) {
+  queue.push(job);
   pump();
 }
 
@@ -349,7 +517,7 @@ async function storePhotos(id, entries) {
   return entries.map((e) => e.name);
 }
 
-const publicView = ({ photoNames, timing, gaps, ...p }) => ({
+const publicView = ({ photoNames, timing, gaps, pose, linkUndo, moveUndo, ...p }) => ({
   ...p,
   // Groups of photos that joined up, in order, with a gap between each group and the next.
   gaps: gaps ? gaps.map((group) => group.map((i) => ({
@@ -360,6 +528,17 @@ const publicView = ({ photoNames, timing, gaps, ...p }) => ({
   panoUrl: p.status === 'done' ? `/files/${p.id}/pano.jpg?v=${p.rev || 1}` : null,
   thumbUrl: p.status === 'done' ? `/files/${p.id}/thumb.jpg?v=${p.rev || 1}` : null,
   ground: p.status === 'done' && p.ground ? { ...p.ground, url: `/files/${p.id}/ground.png?v=${p.rev || 1}` } : null,
+  // The panorama with the voted proposals drawn on it, when there is one.
+  afterUrl: p.status === 'done' && p.after && p.after.drawn ? `/files/${p.id}/after.jpg?v=${p.rev || 1}` : null,
+  // Whether proposals can be drawn (again): its place is known at least roughly.
+  // Made afresh from the pose, so panoramas stitched before a field was added have it too.
+  link: pose ? linkOf(pose) : p.link,
+  canDraw: p.status === 'done' && !!pose && ['approximate', 'linked'].includes(pose.status),
+  // Whether a person can link it by marking a landmark: any stitched panorama, linked or not.
+  canLink: p.status === 'done' && !!p.view && p.view.type === 'sphere',
+  // A link being worked out can be cancelled, which puts the panorama back as it was.
+  canCancelLink: !!linkUndo && !!p.drawing,
+  canUndoMove: !!moveUndo,
 });
 
 app.get('/api/config', (req, res) => res.json({ bounds: NYC, maxPhotos: MAX_PHOTOS }));
@@ -439,7 +618,7 @@ app.patch('/api/panoramas/:id', upload.array('photos', MAX_PHOTOS), async (req, 
     p.photoNames = await storePhotos(p.id, entries);
     await fsp.rm(previous, { recursive: true, force: true });
     // Placed objects are tied to the old panorama's geometry, so they go too.
-    for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'photosUsed', 'skipped', 'gaps', 'partial', 'ground', 'error', 'view', 'width', 'height', 'objects']) delete p[key];
+    for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'photosUsed', 'skipped', 'gaps', 'partial', 'ground', 'pose', 'link', 'linkUndo', 'moveUndo', 'after', 'drawing', 'error', 'view', 'width', 'height', 'objects']) delete p[key];
     Object.assign(p, { photoCount: entries.length, status: 'queued', stage: 'Waiting to stitch', rev: (p.rev || 1) + 1 });
     await save();
     enqueue(p.id);
@@ -455,13 +634,296 @@ app.post('/api/panoramas/:id/restitch', async (req, res) => {
   const p = panoramas.find((x) => x.id === req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found.' });
   if (p.status === 'queued' || p.status === 'stitching') return res.status(409).json({ error: 'Already stitching.' });
-  for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'photosUsed', 'skipped', 'gaps', 'ground', 'error', 'view', 'width', 'height']) delete p[key];
+  for (const key of ['method', 'mode', 'assumedJoins', 'horizon', 'photosUsed', 'skipped', 'gaps', 'ground', 'pose', 'link', 'linkUndo', 'moveUndo', 'after', 'drawing', 'error', 'view', 'width', 'height']) delete p[key];
   // ?partial=1: stitch only the largest group of photos that join up, leaving the rest out.
   if (req.query.partial) p.partial = true;
   Object.assign(p, { status: 'queued', stage: 'Waiting to stitch', rev: (p.rev || 1) + 1 });
   await save();
   enqueue(p.id);
   res.json(publicView(p));
+});
+
+// Draw the voted proposals on a panorama again, from the votes as they stand now.
+app.post('/api/panoramas/:id/redraw', async (req, res) => {
+  const p = panoramas.find((x) => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  if (p.status !== 'done' || !p.pose || !['approximate', 'linked'].includes(p.pose.status)) {
+    return res.status(409).json({ error: 'This panorama is not linked to the map, so proposals cannot be drawn on it.' });
+  }
+  if (p.drawing) return res.status(409).json({ error: 'Already drawing.' });
+  p.drawing = 'Waiting to draw';
+  await save();
+  enqueue({ id: p.id, redraw: true });
+  res.json(publicView(p));
+});
+
+
+
+// Move a panorama's pin, at any time: while it waits, while it is stitched, or after.
+// Objects placed in it are kept. A finished panorama whose place depends on the pin has
+// that place worked out again and its proposals drawn again; one still being stitched
+// is caught up when the stitching ends.
+app.post('/api/panoramas/:id/move', express.json({ limit: '1kb' }), async (req, res) => {
+  const p = panoramas.find((x) => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  const { lat, lng } = req.body || {};
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !inCity(lat, lng)) return res.status(400).json({ error: 'Pick a point inside New York City.' });
+  // A linked panorama's pin is locked; the popup's "Move pin" sends unlink to say it is meant.
+  if (p.status === 'done' && p.pose && p.pose.status === 'linked' && !req.body.unlink) {
+    return res.status(409).json({ error: 'This panorama is linked to the map, so its pin is locked. Use "Move pin" in its popup to move it.' });
+  }
+  // How it stood, so the move can be undone: back where it was, its link and its drawing intact.
+  await dropMoveUndo(p);
+  const undo = { lat: p.lat, lng: p.lng, status: p.status, pose: p.pose || null, link: p.link || null, after: p.after || null, drawing: p.drawing || null };
+  const stashed = await applyMove(p, lat, lng, true);
+  p.moveUndo = { ...undo, stashed };
+  await save();
+  res.json(publicView(p));
+});
+
+// Put a pin at (lat, lng) and work out what follows for the panorama's place on the map.
+// With `stash`, a drawing the move makes out of date is set aside rather than deleted, so
+// undoing the move can put it back; returns whether one was set aside.
+const STASH = { 'after.jpg': 'after.undo.jpg', 'after.json': 'after.undo.json' };
+async function applyMove(p, lat, lng, stash = false) {
+  Object.assign(p, { lat, lng });
+  if (p.status !== 'done' || !p.pose) return false;
+  const before = JSON.stringify(p.pose);
+  const pose = repose(p.pose, lat, lng);
+  p.pose = pose;                                   // a drawing under way sees the pose replaced and lets its own go
+  p.link = linkOf(pose);
+  const same = (text) => { const q = JSON.parse(text); return JSON.stringify({ ...q, notes: 0, position: { ...q.position, pinAwayM: 0 } }); };
+  if (same(JSON.stringify(pose)) === same(before)) return false;
+  // The drawing is set aside first, so that stopping a drawing under way, which tidies
+  // up after itself, cannot take it.
+  let stashed = false;
+  for (const [f, kept] of Object.entries(STASH)) {
+    const from = path.join(dirOf(p.id), f);
+    if (stash && fs.existsSync(from)) { await fsp.rename(from, path.join(dirOf(p.id), kept)); stashed = true; }
+    else await fsp.rm(from, { force: true });
+  }
+  p.after = null;
+  stopDrawing(p);                                  // a drawing of the old place is not waited for
+  await (jobs.get(p.id) || Promise.resolve()).catch(() => {});
+  p.rev = (p.rev || 1) + 1;
+  if (canPlace(pose)) {
+    p.drawing = pose.headingFrom === 'tap' ? 'Linking to the map' : 'Finding its place';
+    if (!waitingToDraw(p)) enqueue({ id: p.id, redraw: true });
+  } else if (!waitingToDraw(p)) p.drawing = null;
+  return stashed;
+}
+// Forget how a panorama stood before its pin was last moved, and the drawing set aside with it.
+async function dropMoveUndo(p) {
+  delete p.moveUndo;
+  for (const kept of Object.values(STASH)) await fsp.rm(path.join(dirOf(p.id), kept), { force: true });
+}
+
+// Undo the last move of a panorama's pin: the pin goes back, and a panorama that was
+// finished when it was moved is exactly as it was, link and drawing included.
+app.post('/api/panoramas/:id/move/undo', async (req, res) => {
+  const p = panoramas.find((x) => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  const u = p.moveUndo;
+  if (!u) return res.status(409).json({ error: 'There is no pin move to undo here.' });
+  delete p.moveUndo;
+  if (u.status !== 'done' || p.status !== 'done') {
+    // Moved before it was finished: nothing was known of its place then, so going back is
+    // a move like any other (a stitch still running catches up with the pin when it ends).
+    await applyMove(p, u.lat, u.lng);
+    await dropMoveUndo(p);
+  } else {
+    for (let i = queue.length - 1; i >= 0; i--) if (queue[i].redraw && queue[i].id === p.id) queue.splice(i, 1);
+    Object.assign(p, { lat: u.lat, lng: u.lng, after: null });
+    if (u.pose) p.pose = u.pose; else delete p.pose;
+    stopDrawing(p);                                // the drawing of the moved place sees the pose replaced and tidies up
+    await (jobs.get(p.id) || Promise.resolve()).catch(() => {});
+    if (u.stashed) {
+      for (const [f, kept] of Object.entries(STASH)) {
+        const back = path.join(dirOf(p.id), kept);
+        if (fs.existsSync(back)) await fsp.rename(back, path.join(dirOf(p.id), f));
+      }
+    }
+    await dropMoveUndo(p);
+    for (const [key, value] of Object.entries({ link: u.pose ? linkOf(u.pose) : u.link, after: u.after })) {
+      if (value == null) delete p[key];
+      else p[key] = value;
+    }
+    Object.assign(p, { drawing: null, rev: (p.rev || 1) + 1 });
+    // A drawing that was still being made when the pin was moved is made again.
+    if (u.drawing && canPlace(p.pose)) {
+      p.drawing = u.drawing;
+      enqueue({ id: p.id, redraw: true });
+    }
+  }
+  await save();
+  res.json(publicView(p));
+});
+
+// Set a pose's heading (and, with several landmarks, its position) from marked landmarks:
+// [{yaw, lat, lng}]. Returns nothing when it did, or { error } saying why they were refused,
+// with the pose as it was.
+function byLandmarks(pose, landmarks) {
+  const found = solveLandmarks(pose.position, landmarks);
+  if (Math.max(...found.distances) > 5000) return { error: 'A landmark is more than 5 km from the panorama. Check the clicks.' };
+  if (landmarks.length === 1 && found.distances[0] < FAR_M) {
+    return { error: `That landmark is about ${Math.round(found.distances[0])} m from where the panorama stands. One landmark needs to be at least ${FAR_M} m away. If nothing that far is easy to find, mark a second landmark in a clearly different direction instead.` };
+  }
+  if (landmarks.length > 1 && Math.min(...found.distances) < NEAR_M) return { error: `A landmark is less than ${NEAR_M} m from where the panorama stands, too close to tell a direction by. Pick one a little farther off.` };
+  if (landmarks.length > 1 && Math.max(...found.distances) < FAR_M && found.apart < APART_DEG) {
+    return { error: `These landmarks are close by and in nearly the same direction, so they cannot correct each other. Mark one in a clearly different direction, or one at least ${FAR_M} m away.` };
+  }
+  // Two landmarks can always be made to agree by moving the camera far enough, so a set that
+  // starts far apart, or agrees only after a long move, is taken as a mis-click, not a correction.
+  const moved = Math.hypot(found.dx, found.dy);
+  if (found.worst > 12 || found.worstBefore > 25 || moved > 10) {
+    return { error: 'These landmarks do not agree with each other about which way is north. Check that each click in the panorama and on the map is the same thing. If they are right, the pin may be more than 10 m from where the photos were taken.' };
+  }
+  const positionBefore = pose.position;
+  if (moved > 0.4) pose.position = { lat: Math.round(found.lat * 1e7) / 1e7, lon: Math.round(found.lon * 1e7) / 1e7, from: 'tap', errorM: null };
+  Object.assign(pose, { status: 'approximate', why: 'not-fitted', from: 'given', errorUV: null, checkedOn: 0, headingDeg: Math.round(found.heading * 100) / 100, headingFrom: 'tap' });
+  pose.checks.tap = {
+    landmarks: landmarks.map((l, i) => ({ yawDeg: l.yaw, pitchDeg: Number.isFinite(l.pitch) ? l.pitch : 0, lat: l.lat, lon: l.lng, distanceM: Math.round(found.distances[i]) })),
+    disagreeDeg: Math.round(found.worst * 10) / 10, disagreedDeg: Math.round(found.worstBefore * 10) / 10, movedM: Math.round(moved * 10) / 10,
+    positionBefore, at: new Date().toISOString(),
+  };
+  delete pose.checks.fit;
+  delete pose.checks.rough;
+  return null;
+}
+
+// The pose as it stands once the pin has been moved to (lat, lng). Photos that carry GPS
+// say where they were taken themselves, so the pin only changes a remark. Otherwise the
+// pin is the position: a fit made from the old pin is dropped, a compass heading still
+// holds, marked landmarks are worked through again from the new pin, and a heading read
+// from the skyline has to be read again.
+function repose(pose, lat, lng) {
+  if (!pose) return pose;
+  pose = JSON.parse(JSON.stringify(pose));
+  pose.checks = pose.checks || {};
+  const first = (pose.checks.tap && pose.checks.tap.positionBefore) || (pose.checks.rough && pose.checks.rough.position) || pose.position;
+  if (first && first.from === 'gps') {
+    const away = Math.hypot((lat - first.lat) * 111320, (lng - first.lon) * 111320 * Math.cos(first.lat * Math.PI / 180));
+    pose.notes = (pose.notes || []).filter((n) => n !== 'pin-far');
+    for (const at of [pose.position, first]) if (at) delete at.pinAwayM;
+    if (away > 100) {
+      pose.notes.push('pin-far');
+      if (pose.position) pose.position.pinAwayM = Math.round(away);
+    }
+    return pose;
+  }
+  const from = pose.headingDeg == null ? null : pose.headingFrom || 'compass';
+  const rough = pose.checks.rough;
+  pose.position = { lat, lon: lng, from: 'pin', errorM: null };
+  delete pose.checks.fit;
+  delete pose.checks.rough;
+  const unfitted = { status: 'approximate', why: 'not-fitted', from: 'given', errorUV: null, checkedOn: 0 };
+  if (from === 'compass') {
+    if (pose.status !== 'unlinked') Object.assign(pose, unfitted, rough ? { headingDeg: rough.headingDeg } : {});
+  } else if (from === 'tap') {
+    const marks = (pose.checks.tap.landmarks || []).map((l) => ({ yaw: l.yawDeg, pitch: l.pitchDeg, lat: l.lat, lng: l.lon }));
+    Object.assign(pose, unfitted);
+    if (!marks.length || byLandmarks(pose, marks)) {
+      // The landmarks no longer fit from where the pin now is: it has to be linked again.
+      Object.assign(pose, { status: 'unlinked', why: 'pin-moved', headingDeg: null });
+      delete pose.headingFrom;
+      delete pose.checks.tap;
+    }
+  } else if (from === 'skyline') {
+    Object.assign(pose, { status: 'unlinked', why: (pose.checks.skyline && pose.checks.skyline.whyBefore) || 'no-heading', headingDeg: null });
+    delete pose.headingFrom;
+    delete pose.checks.skyline;
+  }
+  return pose;
+}
+// Whether the survey fit and the drawing of proposals can be tried on a pose (as drawAfter decides).
+const canPlace = (pose) => !!pose && (['approximate', 'linked'].includes(pose.status)
+  || (pose.status === 'unlinked' && !!pose.position && ['no-heading', 'headings-disagree'].includes(pose.why) && fs.existsSync(DEPTH_MODEL)));
+
+// Link a panorama to the map by landmarks a person marked: for each, the direction it was
+// clicked at in the panorama (yaw, degrees right of the picture's middle) and where it is
+// on the map. With the panorama's position that fixes north. Objects placed in the
+// panorama are kept: they are stored relative to the camera, which does not move.
+//
+// One landmark must be far away (FAR_M), because the position is only roughly known and a
+// near landmark turns a few metres of that into many degrees. Two or more may be nearer
+// (NEAR_M) when they lie in clearly different directions (APART_DEG): then the position
+// is also shifted, as little as possible from where it was said to be, to where the
+// landmarks agree on north.
+const FAR_M = 30, NEAR_M = 8, APART_DEG = 40, MAX_LANDMARKS = 5;
+const wrap180 = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180;
+function solveLandmarks(position, landmarks) {
+  const k = Math.PI / 180, mLat = 6371000 * k, mLng = mLat * Math.cos(position.lat * k);
+  const spots = landmarks.map((l) => ({ yaw: l.yaw, east: (l.lng - position.lon) * mLng, north: (l.lat - position.lat) * mLat }));
+  // North as each landmark gives it from a camera moved (dx, dy) metres, their mean, and how far they are from it.
+  const at = (dx, dy) => {
+    const each = spots.map((s) => (Math.atan2(s.east - dx, s.north - dy) / k) - s.yaw);
+    const mean = Math.atan2(each.reduce((t, h) => t + Math.sin(h * k), 0), each.reduce((t, h) => t + Math.cos(h * k), 0)) / k;
+    const off = each.map((h) => Math.abs(wrap180(h - mean)));
+    return { heading: ((mean % 360) + 360) % 360, worst: Math.max(...off), cost: off.reduce((t, o) => t + (o / 2) ** 2, 0) + (dx * dx + dy * dy) / 64 };
+  };
+  const distances = spots.map((s) => Math.hypot(s.east, s.north));
+  const bearings = spots.map((s) => Math.atan2(s.east, s.north) / k);
+  let apart = 0;
+  for (const a of bearings) for (const b of bearings) apart = Math.max(apart, Math.abs(wrap180(a - b)));
+  const before = at(0, 0);
+  let best = { ...before, dx: 0, dy: 0 };
+  if (spots.length > 1) {
+    // Disagreement counts two degrees to a unit, distance from the said position eight metres to a unit.
+    for (let dx = -20; dx <= 20; dx += 0.5) for (let dy = -20; dy <= 20; dy += 0.5) {
+      const here = at(dx, dy);
+      if (here.cost < best.cost) best = { ...here, dx, dy };
+    }
+  }
+  return { ...best, distances, apart, worstBefore: before.worst, lat: position.lat + best.dy / mLat, lon: position.lon + best.dx / mLng };
+}
+app.post('/api/panoramas/:id/link', express.json({ limit: '10kb' }), async (req, res) => {
+  const p = panoramas.find((x) => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  if (p.status !== 'done' || !p.view || p.view.type !== 'sphere') return res.status(409).json({ error: 'Only a stitched panorama can be linked this way.' });
+  const body = req.body || {};
+  const landmarks = Array.isArray(body.landmarks) ? body.landmarks : [body];
+  const valid = landmarks.length >= 1 && landmarks.length <= MAX_LANDMARKS && landmarks.every((l) => l && [l.yaw, l.lat, l.lng].every(Number.isFinite) && Math.abs(l.yaw) <= 180 && Math.abs(l.lat) <= 90 && Math.abs(l.lng) <= 180);
+  if (!valid) return res.status(400).json({ error: 'Invalid landmarks.' });
+  // Panoramas stitched before poses were recorded, or whose photos gave no position, stand at their pin.
+  const { haov, vaov, voffset } = p.view;
+  const pose = p.pose ? JSON.parse(JSON.stringify(p.pose)) : { notes: [], projection: 'equirect', window: { haov, vaov, voffset }, eyeAboveGroundM: 1.5, pitchDeg: 0, rollDeg: 0, checks: {} };
+  pose.checks = pose.checks || {};
+  // Linking again starts from the position first said, not one a fit or earlier landmarks moved.
+  const first = (pose.checks.tap && pose.checks.tap.positionBefore) || (pose.checks.rough && pose.checks.rough.position);
+  if (first) pose.position = first;
+  if (!pose.position) pose.position = { lat: p.lat, lon: p.lng, from: 'pin', errorM: null };
+  const refused = byLandmarks(pose, landmarks);
+  if (refused) return res.status(400).json(refused);
+  await dropMoveUndo(p);                           // a link made since a pin move is not to be undone with it
+  // How the panorama stood before, so the link can be cancelled while it is worked out.
+  const linkUndo = p.linkUndo || { pose: p.pose || null, link: p.link || null, after: p.after || null };
+  stopDrawing(p);                                  // a drawing of the old place is not waited for
+  Object.assign(p, { pose, link: linkOf(pose), drawing: 'Linking to the map', linkUndo });
+  await save();
+  if (!waitingToDraw(p)) enqueue({ id: p.id, redraw: true });
+  res.json(publicView(p));
+});
+
+// Cancel a link that is still being worked out: the work stops at once and the panorama
+// is as it was before. The landmarks that were sent are handed back, so they can be
+// adjusted and sent again.
+app.post('/api/panoramas/:id/link/cancel', async (req, res) => {
+  const p = panoramas.find((x) => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Not found.' });
+  if (!p.linkUndo || !p.drawing) return res.status(409).json({ error: 'This link has already been worked out, so it can no longer be cancelled.' });
+  const tap = p.pose && p.pose.checks && p.pose.checks.tap;
+  const landmarks = ((tap && tap.landmarks) || []).map((l) => ({ yaw: l.yawDeg, pitch: l.pitchDeg || 0, lat: l.lat, lng: l.lon }));
+  const { pose, link, after } = p.linkUndo;
+  delete p.linkUndo;
+  for (let i = queue.length - 1; i >= 0; i--) if (queue[i].redraw && queue[i].id === p.id) queue.splice(i, 1);
+  for (const [key, value] of Object.entries({ pose, link: pose ? linkOf(pose) : link, after })) {
+    if (value == null) delete p[key];
+    else p[key] = value;
+  }
+  p.drawing = null;
+  stopDrawing(p);                                  // the stopped drawing sees the pose replaced and tidies up
+  await save();
+  res.json({ panorama: publicView(p), landmarks });
 });
 
 // Replace the objects placed on the ground of a panorama. Positions are metres on the
@@ -507,11 +969,15 @@ app.use((err, req, res, next) => {
 
 app.use('/files', express.static(DATA, { maxAge: '1h' }));
 app.use('/vendor/leaflet', express.static(path.join(__dirname, 'node_modules/leaflet/dist')));
+app.use('/vendor/maplibre', express.static(path.join(__dirname, 'node_modules/maplibre-gl/dist')));
 app.use('/vendor/pannellum', express.static(path.join(__dirname, 'node_modules/pannellum/build')));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Jobs interrupted by a restart go back in the queue.
 for (const p of panoramas) {
+  if (p.drawing) p.drawing = null;   // a drawing cut short is simply asked for again
+  delete p.linkUndo;
+  delete p.moveUndo;                 // undo is for the sitting in which the pin was moved
   if (p.status === 'queued' || p.status === 'stitching') {
     p.status = 'queued';
     p.stage = 'Waiting to stitch';
@@ -523,4 +989,5 @@ app.listen(PORT, '127.0.0.1', () => {
   console.log(`CityEdit panorama map: http://localhost:${PORT}`);
   if (!fs.existsSync(DEPTH_MODEL)) console.warn(`Depth model not found at ${DEPTH_MODEL}. Objects will be placed on a flat plane; see README.md.`);
   if (!fs.existsSync(HUGIN)) console.warn(`Hugin not found at ${HUGIN}. Stitching will fail until it is installed; see README.md.`);
+  if (!fs.existsSync(BLENDER)) console.warn(`Blender not found at ${BLENDER}. Proposals cannot be drawn into panoramas until it is installed; see README.md.`);
 });

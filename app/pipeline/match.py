@@ -122,23 +122,50 @@ def phone_tilt(exif_ifd):
     return {"pitch": round(math.degrees(math.asin(az / g)), 3), "roll": round(roll, 3)}
 
 
+def photo_place(gps):
+    """Where the phone says a photo was taken: latitude and longitude in degrees, how far
+    off they may be in metres, and the altitude. None when the photo carries no position.
+    pose.py uses it to say where the panorama stands."""
+    try:
+        def degrees(value, ref):
+            d = float(value[0]) + float(value[1]) / 60 + float(value[2]) / 3600
+            return -d if str(ref).strip().upper() in ("S", "W") else d
+        lat, lon = degrees(gps[2], gps[1]), degrees(gps[4], gps[3])
+    except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError):
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon) and abs(lat) <= 90 and abs(lon) <= 180) or (lat == 0 and lon == 0):
+        return None
+
+    def number(tag):
+        try:
+            value = float(gps.get(tag))
+            return round(value, 2) if math.isfinite(value) else None
+        except (TypeError, ValueError, ZeroDivisionError):
+            return None
+    return {"lat": round(lat, 7), "lon": round(lon, 7), "errorM": number(31), "altitudeM": number(6)}   # GPSHPositioningError, GPSAltitude
+
+
 def load_upright(src, dst):
     im = Image.open(src)
     exif = im.getexif()
     ifd = exif.get_ifd(0x8769)
+    gps = exif.get_ifd(0x8825)
     focal = ifd.get(41989)  # FocalLengthIn35mmFilm
     tilt = phone_tilt(ifd)
     # Clues to where a photo belongs when it shares nothing with the others: which way
     # the camera pointed (degrees clockwise from north) and when the photo was taken.
     try:
-        heading = float(exif.get_ifd(0x8825).get(17))   # GPSImgDirection
+        heading = float(gps.get(17))   # GPSImgDirection
         heading = heading % 360 if math.isfinite(heading) else None
     except (TypeError, ValueError, ZeroDivisionError):
         heading = None
     taken = f"{ifd.get(36867)}.{ifd.get(37521) or 0}" if ifd.get(36867) else None   # DateTimeOriginal + fraction
+    # Where and when, for pose.py: the position, and the clock's offset from UTC ("-08:00").
+    place = photo_place(gps)
+    offset = ifd.get(36881) if isinstance(ifd.get(36881), str) else None   # OffsetTimeOriginal
     im = ImageOps.exif_transpose(im).convert("RGB")
     im.save(dst, quality=95)
-    return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2GRAY), focal, tilt, heading, taken
+    return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2GRAY), focal, tilt, heading, taken, place, offset
 
 
 def order_groups(chains, headings, taken):
@@ -450,12 +477,14 @@ def main():
     if len(files) < 2:
         sys.exit("Need at least two photos to stitch.")
     total = len(files)
-    grays, names, tilts, headings, taken, focal = [], [], [], [], [], None
+    grays, names, tilts, headings, taken, places, offsets, focal = [], [], [], [], [], [], [], None
     progress = Progress(total)
     for i, f in enumerate(files):
         progress.tick(Progress.LOAD)
         dst = work / "img" / f"in{i:02d}.jpg"
-        gray, fl, tilt, heading, when = load_upright(f, dst)
+        gray, fl, tilt, heading, when, where, utc_offset = load_upright(f, dst)
+        places.append(where)
+        offsets.append(utc_offset)
         focal = focal or fl
         tilts.append(tilt)
         headings.append(heading)
@@ -670,6 +699,8 @@ def main():
     json.dump({"images": chosen, "width": w, "height": h,
                "focal35": round(f_px / per_mm, 3), "focal_from_exif": focal_from == "exif", "focal_from": focal_from,
                "tilts": [tilts[i] for i in final], "headings": [headings[i] for i in final], "joins": joins,
+               "places": [places[i] for i in final], "taken": [taken[i] for i in final],
+               "utcOffsets": [offsets[i] for i in final],
                "total": total, "used": final,
                "dropped": [{"index": i, "reason": why} for i, why in sorted(dropped.items())]},
               open(work / "matches.json", "w"))

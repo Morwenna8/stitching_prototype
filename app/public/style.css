@@ -117,6 +117,8 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 .card .skipped { margin: 3px 0; }
 .card .skipped summary { cursor: pointer; }
 .card .skipped div { margin: 2px 0 0 12px; overflow-wrap: anywhere; }
+.card .link-note summary { cursor: pointer; }
+.card .link-note div { margin: 3px 0 0 12px; }
 
 .guidance { position: relative; }
 .link {
@@ -315,3 +317,148 @@ body { display: flex; flex-direction: column; background: var(--wash); }
   animation: preview-spin 1.1s linear infinite;
 }
 .viewer-stage .pnlm-load-box > * { display: none !important; }
+
+/* The switch between the panorama as photographed and with the voted proposals drawn on it. */
+.after-tools { display: flex; gap: 8px; flex: none; }
+.bar-btn { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid #4a5661; background: #222b32; color: #e6ecf0; cursor: pointer; }
+.bar-btn:hover:not(:disabled) { background: #2c3740; }
+.bar-btn:focus-visible { outline: 2px solid #8fc7ff; outline-offset: 2px; }
+.bar-btn:disabled { opacity: 0.6; cursor: default; }
+.bar-btn[aria-pressed="true"] { background: #e6ecf0; color: #161c21; border-color: #e6ecf0; font-weight: 600; }
+
+/* Linking a panorama to the map by one landmark: a line of instructions, and a map beside the panorama. */
+.viewer-body { flex: 1; min-height: 0; display: flex; }
+.viewer-body .viewer-stage { flex: 1; min-width: 0; }
+.link-panel { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: #24303a; color: #e6ecf0; font-size: 14px; }
+.link-panel p { margin: 0; flex: 1; }
+.link-actions { display: flex; gap: 8px; flex: none; }
+.link-map { flex: 0 0 42%; min-width: 260px; border-left: 2px solid #161c21; }
+.viewer.linking .viewer-stage { cursor: crosshair; }
+@media (max-width: 700px) {
+  .viewer-body { flex-direction: column; }
+  .link-map { flex: 0 0 45%; border-left: 0; border-top: 2px solid #161c21; }
+  .link-panel { flex-direction: column; align-items: stretch; }
+}
+
+/* Linking: what is marked so far, the message while the server links, and the result. */
+.link-words { flex: 1; }
+.link-words p { margin: 0; }
+#link-marks { margin-top: 3px; font-size: 13px; color: #b9c6d0; }
+#link-marks .done { color: #7ddc8a; font-weight: 600; }
+.bar-btn.primary:not(:disabled) { background: #2f7d3c; border-color: #2f7d3c; color: #fff; font-weight: 600; }
+.link-status { margin: 0; padding: 8px 14px; font-size: 14px; background: #24303a; color: #e6ecf0; }
+.link-status.ok { background: #143d1f; color: #8be59a; font-weight: 600; }
+.link-status.bad { background: #47201c; color: #ffb4a8; }
+/* In the pin's popup, a linked panorama says so in green. */
+.card .link-note.linked summary { color: #1f7a33; font-weight: 600; }
+.landmark-number { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #d9342b; color: #fff; font: 600 13px/1 system-ui, sans-serif; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+.pnlm-hotspot.landmark-spot { width: 24px; height: 24px; border-radius: 50%; background: #d9342b; border: 2px solid #fff; color: #fff; font: 600 13px/20px system-ui, sans-serif; text-align: center; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+
+/* The compass in the corner of the Look around view. */
+.compass { position: absolute; right: 14px; bottom: 14px; z-index: 5; width: 76px; pointer-events: auto; text-align: center; }
+.compass-rose { width: 76px; height: 76px; filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.6)); }
+.compass-rose svg { display: block; width: 100%; height: 100%; }
+.compass .rim { fill: rgba(22, 28, 33, 0.78); stroke: #e6ecf0; stroke-width: 2; }
+.compass .north { fill: #e0443a; }
+.compass .south { fill: #e6ecf0; }
+.compass .l { fill: #c9d3da; font: 600 11px system-ui, sans-serif; text-anchor: middle; dominant-baseline: middle; }
+.compass .north, .compass .south { transform: scale(0.82); }
+.compass .n { fill: #fff; font: 700 13px system-ui, sans-serif; text-anchor: middle; dominant-baseline: middle; }
+.compass-facing { display: inline-block; margin-top: 3px; padding: 1px 6px; border-radius: 9px; background: rgba(22, 28, 33, 0.78); color: #e6ecf0; font-size: 11px; font-variant-numeric: tabular-nums; }
+.compass.rough .rim { stroke-dasharray: 5 4; }
+.compass.rough .compass-facing::before { content: "≈ "; }
+
+/* The button that switches a map between the street map and aerial photographs. */
+.ground-toggle {
+  font: inherit; font-size: 13px; font-weight: 600; padding: 7px 11px; cursor: pointer;
+  color: #161c21; background: #fff; border: 2px solid rgba(0, 0, 0, 0.25); border-radius: 6px;
+  background-clip: padding-box;
+}
+.ground-toggle:hover { background: #f1f4f6; }
+.ground-toggle:focus-visible { outline: 3px solid #1e6fd9; outline-offset: 2px; }
+
+/* The linking map (MapLibre): the panorama's own pin, and room between its buttons. */
+.link-here { display: block; width: 14px; height: 14px; border-radius: 50%; background: #1e6fd9; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+.link-map .maplibregl-ctrl-top-right .maplibregl-ctrl { margin: 10px 10px 0 0; }
+.link-map.maplibregl-map { font: inherit; }
+
+/* Landmark markers can be dragged until Link is pressed. */
+.landmark-number, .pnlm-hotspot.landmark-spot { cursor: grab; touch-action: none; }
+.landmark-number:active, .pnlm-hotspot.landmark-spot:active { cursor: grabbing; }
+
+/* Each landmark has its own colour as well as its number, the same in the panorama and on the map. */
+.landmark-number.mark-1, .pnlm-hotspot.landmark-spot.mark-1 { background: #c62828; }
+.landmark-number.mark-2, .pnlm-hotspot.landmark-spot.mark-2 { background: #6a3fb5; }
+.landmark-number.mark-3, .pnlm-hotspot.landmark-spot.mark-3 { background: #00796b; }
+.landmark-number.mark-4, .pnlm-hotspot.landmark-spot.mark-4 { background: #a85400; }
+.landmark-number.mark-5, .pnlm-hotspot.landmark-spot.mark-5 { background: #ad1f7a; }
+/* A message with a button beside it (the linking message and its Cancel link). */
+.link-status { display: flex; align-items: center; gap: 14px; }
+.link-status[hidden] { display: none; }
+.link-status > span { flex: 1; }
+
+/* The two choices that open above a landmark marker when it is clicked: one up and to
+   the left of the point, one up and to the right, each the same distance from it.
+   Half see-through, so what is behind them can still be made out. */
+.mark-menu { position: absolute; left: 50%; bottom: calc(100% + 8px); width: 0; height: 0; }
+.mark-menu button {
+  position: absolute; bottom: 0;
+  font: 600 12px/1 system-ui, sans-serif; white-space: nowrap; padding: 7px 10px;
+  color: #10161b; background: rgba(255, 255, 255, 0.38); border: 1px solid #10161b; border-radius: 6px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+}
+.mark-menu button:first-child { right: 14px; }
+.mark-menu button:last-child { left: 14px; }
+.mark-menu button:hover { background: rgba(255, 255, 255, 0.62); }
+.mark-menu button:focus-visible { outline: 3px solid #1e6fd9; outline-offset: 2px; }
+.pnlm-hotspot.landmark-spot { overflow: visible; }
+
+/* While linking, the pointer is a pin about to be dropped, over the panorama and the map
+   alike, since a click there places a point. It has the colour of the landmark that
+   click would mark (app.js sets data-next on each side; "none" when no more can be
+   marked). Only over a point already placed, which can be dragged, is it the grabbing hand. */
+.viewer.linking .viewer-stage[data-next="1"], .viewer.linking .viewer-stage[data-next="1"] *,
+.viewer.linking .link-map[data-next="1"] .maplibregl-canvas-container, .viewer.linking .link-map[data-next="1"] .maplibregl-canvas-container:active, .viewer.linking .link-map[data-next="1"] .maplibregl-canvas,
+.viewer.linking .link-map[data-next="1"].leaflet-container, .viewer.linking .link-map[data-next="1"] .leaflet-grab, .viewer.linking .link-map[data-next="1"] .leaflet-interactive { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='26' viewBox='0 0 28 36'%3E%3Cpath d='M14 34.5C14 34.5 25.5 21.5 25.5 13A11.5 11.5 0 0 0 2.5 13C2.5 21.5 14 34.5 14 34.5Z' fill='%23c62828' stroke='%23fff' stroke-width='2'/%3E%3Ccircle cx='14' cy='13' r='4.2' fill='%23fff'/%3E%3C/svg%3E") 10 25, crosshair !important; }
+.viewer.linking .viewer-stage[data-next="2"], .viewer.linking .viewer-stage[data-next="2"] *,
+.viewer.linking .link-map[data-next="2"] .maplibregl-canvas-container, .viewer.linking .link-map[data-next="2"] .maplibregl-canvas-container:active, .viewer.linking .link-map[data-next="2"] .maplibregl-canvas,
+.viewer.linking .link-map[data-next="2"].leaflet-container, .viewer.linking .link-map[data-next="2"] .leaflet-grab, .viewer.linking .link-map[data-next="2"] .leaflet-interactive { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='26' viewBox='0 0 28 36'%3E%3Cpath d='M14 34.5C14 34.5 25.5 21.5 25.5 13A11.5 11.5 0 0 0 2.5 13C2.5 21.5 14 34.5 14 34.5Z' fill='%236a3fb5' stroke='%23fff' stroke-width='2'/%3E%3Ccircle cx='14' cy='13' r='4.2' fill='%23fff'/%3E%3C/svg%3E") 10 25, crosshair !important; }
+.viewer.linking .viewer-stage[data-next="3"], .viewer.linking .viewer-stage[data-next="3"] *,
+.viewer.linking .link-map[data-next="3"] .maplibregl-canvas-container, .viewer.linking .link-map[data-next="3"] .maplibregl-canvas-container:active, .viewer.linking .link-map[data-next="3"] .maplibregl-canvas,
+.viewer.linking .link-map[data-next="3"].leaflet-container, .viewer.linking .link-map[data-next="3"] .leaflet-grab, .viewer.linking .link-map[data-next="3"] .leaflet-interactive { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='26' viewBox='0 0 28 36'%3E%3Cpath d='M14 34.5C14 34.5 25.5 21.5 25.5 13A11.5 11.5 0 0 0 2.5 13C2.5 21.5 14 34.5 14 34.5Z' fill='%2300796b' stroke='%23fff' stroke-width='2'/%3E%3Ccircle cx='14' cy='13' r='4.2' fill='%23fff'/%3E%3C/svg%3E") 10 25, crosshair !important; }
+.viewer.linking .viewer-stage[data-next="4"], .viewer.linking .viewer-stage[data-next="4"] *,
+.viewer.linking .link-map[data-next="4"] .maplibregl-canvas-container, .viewer.linking .link-map[data-next="4"] .maplibregl-canvas-container:active, .viewer.linking .link-map[data-next="4"] .maplibregl-canvas,
+.viewer.linking .link-map[data-next="4"].leaflet-container, .viewer.linking .link-map[data-next="4"] .leaflet-grab, .viewer.linking .link-map[data-next="4"] .leaflet-interactive { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='26' viewBox='0 0 28 36'%3E%3Cpath d='M14 34.5C14 34.5 25.5 21.5 25.5 13A11.5 11.5 0 0 0 2.5 13C2.5 21.5 14 34.5 14 34.5Z' fill='%23a85400' stroke='%23fff' stroke-width='2'/%3E%3Ccircle cx='14' cy='13' r='4.2' fill='%23fff'/%3E%3C/svg%3E") 10 25, crosshair !important; }
+.viewer.linking .viewer-stage[data-next="5"], .viewer.linking .viewer-stage[data-next="5"] *,
+.viewer.linking .link-map[data-next="5"] .maplibregl-canvas-container, .viewer.linking .link-map[data-next="5"] .maplibregl-canvas-container:active, .viewer.linking .link-map[data-next="5"] .maplibregl-canvas,
+.viewer.linking .link-map[data-next="5"].leaflet-container, .viewer.linking .link-map[data-next="5"] .leaflet-grab, .viewer.linking .link-map[data-next="5"] .leaflet-interactive { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='26' viewBox='0 0 28 36'%3E%3Cpath d='M14 34.5C14 34.5 25.5 21.5 25.5 13A11.5 11.5 0 0 0 2.5 13C2.5 21.5 14 34.5 14 34.5Z' fill='%23ad1f7a' stroke='%23fff' stroke-width='2'/%3E%3Ccircle cx='14' cy='13' r='4.2' fill='%23fff'/%3E%3C/svg%3E") 10 25, crosshair !important; }
+.viewer.linking .viewer-stage[data-next="none"], .viewer.linking .viewer-stage[data-next="none"] *,
+.viewer.linking .link-map[data-next="none"] .maplibregl-canvas-container, .viewer.linking .link-map[data-next="none"] .maplibregl-canvas-container:active, .viewer.linking .link-map[data-next="none"] .maplibregl-canvas,
+.viewer.linking .link-map[data-next="none"].leaflet-container, .viewer.linking .link-map[data-next="none"] .leaflet-grab, .viewer.linking .link-map[data-next="none"] .leaflet-interactive { cursor: not-allowed !important; }
+.viewer.linking .viewer-stage[data-next] .landmark-spot, .viewer.linking .link-map[data-next] .landmark-number, .viewer.linking .link-map[data-next] .leaflet-marker-draggable { cursor: grab !important; }
+.viewer.linking .viewer-stage[data-next] .landmark-spot:active, .viewer.linking .link-map[data-next] .landmark-number:active { cursor: grabbing !important; }
+.viewer.linking .viewer-stage[data-next] .mark-menu button, .viewer.linking .link-map[data-next] .mark-menu button,
+.viewer.linking .viewer-stage[data-next] .pnlm-controls-container *, .viewer.linking .viewer-stage[data-next] .pnlm-controls-container { cursor: pointer !important; }
+.viewer.linking .viewer-stage[data-next] .compass, .viewer.linking .viewer-stage[data-next] .compass *, .viewer.linking .link-map[data-next] .link-here { cursor: default !important; }
+
+/* The pin's popup: an Edit that appears beside the title when it is pointed at or reached
+   with the keyboard; Move pin in the small lettering of "Stitched in"; View here under
+   the strip of photos. */
+.card h3.titled { display: flex; align-items: baseline; gap: 8px; }
+.card h3.titled > span { min-width: 0; overflow-wrap: anywhere; }
+.title-edit {
+  flex: none; padding: 2px 8px; font: inherit; font-size: 11px; font-weight: 500; cursor: pointer;
+  color: var(--ink-soft); background: #fff; border: 1px solid var(--line); border-radius: 5px;
+  opacity: 0; transition: opacity 0.12s ease;
+}
+.card h3.titled:hover .title-edit, .title-edit:focus-visible { opacity: 1; }
+.title-edit:hover { color: var(--ink); border-color: var(--ink-soft); }
+@media (hover: none) { .title-edit { display: none; } }   /* nothing to hover with: the Edit button below does it */
+.card .linkish.move-pin { font-size: 10px; margin: -4px 0 10px; }
+.gaps-note .view-here { display: block; margin-top: 8px; }
+
+/* The "Missing" boxes in the Photos view are buttons that take the missing photos. */
+.photo-row button.gap { font: inherit; font-size: 12px; color: #f0a497; background: none; cursor: pointer; }
+.photo-row button.gap:hover:not(:disabled) { filter: brightness(1.25); }
+.photo-row button.gap:focus-visible { outline: 3px solid #6fb1ff; outline-offset: 2px; }
+.photo-row button.gap:disabled { cursor: progress; opacity: 0.7; }
