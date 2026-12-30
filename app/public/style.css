@@ -51,7 +51,15 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 }
 .find li button:hover, .find li button:focus-visible, .find li button.on { background: var(--wash); outline: none; }
 #hint.warn { color: var(--failed); }
-#count { margin-left: auto; font-variant-numeric: tabular-nums; }
+#count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The panorama search sits beside the count, at the right-hand end of the bar. */
+.seek { margin-left: auto; }
+.seek input { width: 170px; }
+.seek ul { left: auto; right: 0; width: 300px; max-height: 60vh; overflow-y: auto; }
+.seek li button { display: flex; gap: 8px; align-items: baseline; }
+.seek li .seek-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seek li .seek-state { font-size: 12px; color: var(--ink-soft); white-space: nowrap; }
+.seek li.none { padding: 7px 8px; font-size: 13px; color: var(--ink-soft); }
 
 #map { flex: 1; min-height: 0; cursor: crosshair; }
 .leaflet-container { font: inherit; background: #e8ecef; }
@@ -222,13 +230,15 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 /* Photos view: the uploads in order, with boxes where photos are missing. */
 .photo-view { display: flex; flex-direction: column; padding: 16px 0 12px; }
 .photo-view > p { margin: 0 20px 12px; font-size: 13px; color: #a7b3bd; }
-.photo-row { flex: none; height: 300px; display: flex; align-items: stretch; gap: 6px; padding: 0 20px 10px; overflow-x: auto; }
-.photo-row figure { flex: none; margin: 0; height: 100%; }
+.photo-row { flex: none; height: 300px; display: flex; align-items: stretch; gap: 6px; padding: 0 20px 20px; overflow-x: auto; scrollbar-color: #7d8791 transparent; }
+.photo-row figure { flex: none; margin: 0; height: 100%; width: min-content; }   /* as wide as its photo, so the name wraps under it */
 /* Height is set and width follows from each photo's own shape. */
-.photo-row img { display: block; height: calc(100% - 23px); width: auto; border-radius: 4px; background: #161c21; }
-.photo-row figcaption { height: 23px; padding-top: 6px; font-size: 11px; color: #a7b3bd; text-align: center; box-sizing: border-box; }
+.photo-row img { display: block; height: calc(100% - 32px); width: auto; border-radius: 4px; background: #161c21; }
+/* The name sits in an inner span, clamped to two lines and ending in "…" when cut off. */
+.photo-row figcaption { height: 32px; padding-top: 5px; font-size: 9.5px; line-height: 1.3; color: #a7b3bd; text-align: center; box-sizing: border-box; overflow: hidden; }
+.photo-row figcaption span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .photo-row .gap {
-  flex: none; width: 130px; box-sizing: border-box; margin-bottom: 23px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  flex: none; width: 130px; box-sizing: border-box; margin-bottom: 32px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
   padding: 0 10px; border: 2px dashed #e0705f; border-radius: 6px; color: #f0a497; text-align: center; font-size: 12px; line-height: 1.4;
 }
 .photo-row .gap strong { font-size: 13px; letter-spacing: 0.06em; text-transform: uppercase; }
@@ -262,7 +272,14 @@ body { display: flex; flex-direction: column; background: var(--wash); }
   position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 6; margin: 0;
   padding: 6px 12px; border-radius: 999px; background: rgba(13, 17, 20, 0.78); color: #e9eef2;
   font-size: 12px; white-space: nowrap; pointer-events: none;
+  display: flex; align-items: center; gap: 8px; padding-right: 6px;
 }
+.planner-status[hidden] { display: none; }
+.planner-status-close {
+  pointer-events: auto; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: #e9eef2; font: inherit; font-size: 15px; line-height: 16px; cursor: pointer; opacity: 0.75;
+}
+.planner-status-close:hover, .planner-status-close:focus-visible { opacity: 1; background: rgba(255, 255, 255, 0.18); outline: none; }
 
 .place-menu {
   position: absolute; z-index: 8; width: 250px; max-height: calc(100% - 16px); overflow-y: auto;
@@ -381,6 +398,13 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 .link-here { display: block; width: 14px; height: 14px; border-radius: 50%; background: #1e6fd9; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
 .link-map .maplibregl-ctrl-top-right .maplibregl-ctrl { margin: 10px 10px 0 0; }
 .link-map.maplibregl-map { font: inherit; }
+/* The corners holding the linking map's buttons take clicks themselves, with a margin
+   round the buttons, so a click that just misses a button does not mark a landmark. */
+.link-map .maplibregl-ctrl-top-right, .link-map .maplibregl-ctrl-bottom-right,
+.link-map .leaflet-top, .link-map .leaflet-bottom.leaflet-right { pointer-events: auto; cursor: default !important; }
+.link-map .maplibregl-ctrl-top-right, .link-map .leaflet-top.leaflet-right { padding: 0 0 18px 18px; }
+.link-map .maplibregl-ctrl-bottom-right, .link-map .leaflet-bottom.leaflet-right { padding: 18px 0 0 18px; }
+.link-map .leaflet-top.leaflet-left { padding: 0 18px 18px 0; }
 
 /* Landmark markers can be dragged until Link is pressed. */
 .landmark-number, .pnlm-hotspot.landmark-spot { cursor: grab; touch-action: none; }
@@ -444,8 +468,14 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 /* The pin's popup: an Edit that appears beside the title when it is pointed at or reached
    with the keyboard; Move pin in the small lettering of "Stitched in"; View here under
    the strip of photos. */
-.card h3.titled { display: flex; align-items: baseline; gap: 8px; }
+.card h3.titled { display: flex; align-items: center; gap: 8px; }
 .card h3.titled > span { min-width: 0; overflow-wrap: anywhere; }
+/* The name being edited: a plain light grey box no taller than the line it replaces. */
+.card h3.titled .title-input { flex: 1; min-width: 0; margin: -2px 0 -2px 0; padding: 1px 4px; border: 1px solid var(--line); border-radius: 5px; font: inherit; line-height: inherit; color: var(--ink); outline: none; }
+/* Done looks like the Edit button it stands in for, but is always in view. */
+.card h3.titled .title-done { display: inline-block; opacity: 1; flex: none; margin-right: 22px; }
+.card h3.titled .title-input::placeholder { font-weight: 400; }
+.card h3.titled .title-input:focus, .card h3.titled .title-input:focus-visible { outline: none; border-color: var(--line); }
 .title-edit {
   flex: none; padding: 2px 8px; font: inherit; font-size: 11px; font-weight: 500; cursor: pointer;
   color: var(--ink-soft); background: #fff; border: 1px solid var(--line); border-radius: 5px;
@@ -462,3 +492,200 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 .photo-row button.gap:hover:not(:disabled) { filter: brightness(1.25); }
 .photo-row button.gap:focus-visible { outline: 3px solid #6fb1ff; outline-offset: 2px; }
 .photo-row button.gap:disabled { cursor: progress; opacity: 0.7; }
+
+/* Photos that are not in a panorama made from only some of the uploads. */
+.photo-row figure.out img { opacity: 0.45; }
+.photo-row figure.out figcaption { color: #f0a497; }
+.gap-strip img.out { opacity: 0.45; }
+
+/* A question asked in the middle of the screen (app.js, ask). */
+dialog.ask { width: min(360px, calc(100vw - 40px)); padding: 18px 18px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; color: var(--ink); font: inherit; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3); }
+dialog.ask::backdrop { background: rgba(13, 17, 20, 0.45); }
+dialog.ask p { margin: 0 0 16px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+dialog.ask .row { display: flex; justify-content: flex-end; gap: 8px; }
+.btn.danger { background: var(--failed); border-color: var(--failed); color: #fff; }
+
+/* Photos view: dragging a photo to its place in the line, and stitching again. */
+.photo-row figure[draggable="true"] { cursor: grab; position: relative; }
+.photo-row figure:focus-visible { outline: 3px solid #6fb1ff; outline-offset: 2px; border-radius: 4px; }
+.photo-row figure.dragging { opacity: 0.35; }
+.photo-row .drop-before { box-shadow: -4px 0 0 0 #6fb1ff; }
+.photo-row .drop-after { box-shadow: 4px 0 0 0 #6fb1ff; }
+.photo-actions { display: flex; align-items: center; gap: 14px; margin: 4px 20px 0; }
+/* Restitch sits at the right-hand end, with its note just to its left. */
+.photo-actions { justify-content: flex-end; margin: 16px 48px 0 20px; }
+.photo-actions .order-note { text-align: right; }
+.photo-actions .order-note { font-size: 12px; color: #a7b3bd; }
+.photo-actions .restitch.ready { background: #fff; color: #16202a; border-color: #fff; }
+
+/* Upload form: a chosen photo the browser cannot show, until the server's preview arrives. */
+.thumbs li.no-preview { background: #eef1f4; border-radius: 5px; overflow: hidden; }
+.thumbs li.no-preview img { visibility: hidden; }
+.thumbs li.no-preview::after { content: attr(data-name); position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 3px; font-size: 9px; line-height: 1.2; text-align: center; color: var(--ink-soft); overflow-wrap: anywhere; }
+
+/* The "Done!" bubble on a pin whose panorama has just finished, until it is clicked. */
+.leaflet-tooltip.done-tip { background: var(--accent); color: #fff; border: 0; border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; font-weight: 700; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); cursor: pointer; }
+.leaflet-tooltip-top.done-tip::before { border-top-color: var(--accent); }
+.leaflet-tooltip-bottom.done-tip::before { border-bottom-color: var(--accent); }
+
+/* Pin popup: tiny pictures of the photos that were left out of the panorama. */
+.card .skipped .left-out { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.card .skipped .left-out img { height: 56px; width: auto; border-radius: 4px; display: block; background: #eef1f4; }
+
+/* Photos view: the box at an open end of a panorama that is not a full circle. */
+.photo-row button.gap.more { color: #a7b3bd; border-color: #4a5661; }
+
+/* Photos view: photos added but not stitched yet, and the Restitch button asking to be pressed. */
+.photo-row figure.pending { position: relative; }
+.photo-row figure.pending img { outline: 2px dashed #f2c14e; outline-offset: -2px; opacity: 0.8; min-width: 90px; }
+.photo-row figure.pending figcaption { color: #f2c14e; }
+.photo-row figure.pending.no-preview img { visibility: hidden; }
+.photo-row figure.pending.no-preview::before { content: ''; position: absolute; inset: 0 0 32px 0; border: 2px dashed #f2c14e; border-radius: 4px; }
+.photo-row figure.pending .unpick { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: #16202a; color: #fff; font-size: 14px; line-height: 1; cursor: pointer; }
+.photo-actions .restitch.ready { animation: restitch-glow 1.2s ease-in-out infinite; }
+@keyframes restitch-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(242, 193, 78, 0); }
+  50% { box-shadow: 0 0 0 5px rgba(242, 193, 78, 0.55), 0 0 18px 4px rgba(242, 193, 78, 0.6); }
+}
+@media (prefers-reduced-motion: reduce) { .photo-actions .restitch.ready { animation: none; box-shadow: 0 0 0 3px rgba(242, 193, 78, 0.7); } }
+
+/* Several pins on one spot: the count on the top pin, and the list a click opens. */
+.pin { position: relative; }
+.pin-count { position: absolute; top: -9px; right: -11px; min-width: 18px; height: 18px; padding: 0 4px; box-sizing: border-box; border-radius: 9px; background: #16202a; color: #fff; border: 2px solid #fff; font: 700 11px/14px "Courier New", Courier, monospace; text-align: center; }
+.card.stack h3 { margin-bottom: 8px; }
+/* The scroll bar sits out in the popup's own margin, clear of the rows. */
+.stack-list { max-height: min(400px, 55vh); overflow-y: auto; overscroll-behavior: contain; margin-right: -12px; padding-right: 12px; }
+.stack-list .stack-row:last-child { margin-bottom: 0; }
+.stack-row { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 0 4px; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.stack-row:hover, .stack-row:focus-visible { border-color: var(--accent); outline: none; }
+.stack-row img { width: 56px; height: 32px; object-fit: cover; border-radius: 3px; flex: none; }
+.stack-row .pin { flex: none; margin: 5px 17px; animation: none; }
+.stack-row .stack-name { flex: 1; overflow-wrap: anywhere; }
+.stack-row small { color: var(--accent); font-weight: 700; white-space: nowrap; margin-right: 10px; }
+
+/* ---------- the map with the list beside it ---------- */
+.ground { position: relative; flex: 1; min-height: 0; display: flex; }
+.ground #map { min-width: 0; }
+.bar-upload { padding: 5px 10px; font-size: 13px; }
+#side-toggle { padding: 5px 10px; font-size: 13px; }
+/* The bar holds a lot: the title stays on one line and the hint takes what room is left. */
+.bar { gap: 6px 14px; flex-wrap: wrap; }
+.bar h1 { white-space: nowrap; }
+#hint { flex: 1 1 220px; }
+.bar .seek { margin-left: 0; }
+.bar .find input { width: 200px; }
+.bar .seek input { width: 150px; }
+
+.side { flex: none; width: 300px; display: flex; flex-direction: column; min-height: 0; background: var(--paper); border-left: 1px solid var(--line); }
+.side-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.side-head h2 { flex: 1; margin: 0; font-size: 15px; }
+.side-sort { display: flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.side-sort button { padding: 4px 9px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--ink-soft); cursor: pointer; }
+.side-sort button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.side-sort button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.side-search { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.side-search input { width: 100%; padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink); font: inherit; font-size: 13px; }
+.side-search input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A card put away because another is opening from the list: gone at once, with no fade. */
+.leaflet-popup.leaving { visibility: hidden; }
+.side-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 10px 14px; }
+.side-section { display: flex; align-items: baseline; gap: 8px; margin: 12px 2px 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-soft); }
+.side-section span { font-weight: 400; }
+.side-help { margin: 0 2px 8px; font-size: 12px; color: var(--ink-soft); }
+.side-row { display: flex; align-items: center; gap: 8px; width: 100%; margin: 0 0 4px; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font: inherit; font-size: 13px; text-align: left; color: var(--ink); }
+button.side-row { cursor: pointer; }
+button.side-row.current { border-color: var(--accent); background: #e4f1f0; }
+button.side-row:hover, button.side-row:focus-visible { border-color: var(--accent); outline: none; }
+.side-row img { width: 48px; height: 32px; object-fit: cover; border-radius: 3px; flex: none; background: #eef1f4; }
+.side-row .pin { flex: none; margin: 5px 13px; animation: none; }
+/* The panorama being stitched turns the same bicycle wheel as the loading panorama, drawn dark for the white row. */
+.side-row .spinner, .stack-row .spinner {
+  flex: none; margin: 0; width: 20px; height: 20px; border: 0; border-radius: 0; background: var(--pending);
+  -webkit-mask: var(--wheel) center / contain no-repeat; mask: var(--wheel) center / contain no-repeat;
+  animation: preview-spin 1.1s linear infinite;
+}
+.side-words { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.side-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-words small { font-size: 11px; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The time a panorama still needs, to the left of its name, in a lighter grey. */
+.side-eta { flex: none; width: 48px; text-align: center; font-size: 12px; color: #9aa5af; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.side-row.editing { border-color: var(--line); }
+.side-rename { flex: 1; min-width: 0; padding: 3px 5px; border: 1px solid var(--line); border-radius: 5px; font: inherit; font-size: 13px; color: var(--ink); outline: none; }
+.side-done { flex: none; padding: 1px 6px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; white-space: nowrap; }
+.side-row.waiting { border-color: var(--pending); cursor: grab; flex-wrap: wrap; }
+.side-row.waiting.armed { background: #fff6e5; }
+.side-pin { flex: 1 0 100%; padding: 4px 8px; font-size: 12px; }
+.side-x { flex: none; padding: 0 4px; border: 0; background: none; font: inherit; font-size: 18px; line-height: 1; color: var(--ink-soft); cursor: pointer; }
+.side-x:hover, .side-x:focus-visible { color: var(--failed); outline: none; }
+
+/* ---------- notices ---------- */
+.notices { position: absolute; left: 12px; bottom: 12px; z-index: 1050; width: 380px; max-width: calc(100% - 24px); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+.notice { pointer-events: auto; position: relative; padding: 10px 34px 10px 12px; border-radius: var(--radius); border-left: 4px solid var(--accent); background: var(--paper); box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28); font-size: 13px; }
+.notice.warn { border-left-color: var(--pending); }
+.notice p { margin: 0; color: var(--ink); }
+.notice .progress { margin-top: 8px; }
+.notice-close { position: absolute; top: 4px; right: 6px; padding: 2px 6px; border: 0; background: none; font: inherit; font-size: 18px; line-height: 1; color: var(--ink-soft); cursor: pointer; }
+.notice-close:hover, .notice-close:focus-visible { color: var(--ink); outline: none; }
+.notice-actions .linkish { color: var(--accent); font-weight: 600; font-size: 13px; }
+
+/* Shown while photos are dragged over the page. */
+.drop-veil { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center; pointer-events: none; background: rgba(11, 110, 105, 0.22); outline: 4px dashed var(--accent); outline-offset: -14px; }
+.drop-veil p { margin: 0; padding: 16px 22px; border-radius: var(--radius); background: var(--paper); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3); font-size: 17px; font-weight: 700; text-align: center; }
+.drop-veil small { display: block; margin-top: 4px; font-size: 12px; font-weight: 400; color: var(--ink-soft); }
+
+/* Undo and redo of a pin move: two small arrows beside Drop pin. */
+.undo-redo { display: inline-flex; gap: 4px; }
+.btn.icon { display: inline-flex; align-items: center; justify-content: center; padding: 0; width: 32px; align-self: stretch; min-height: 30px; }
+.btn.icon.flip svg { transform: scaleX(-1); }
+.btn.icon:disabled { opacity: 0.35; cursor: default; }
+.btn.icon:disabled:hover { color: var(--ink-soft); border-color: var(--line); }
+
+/* Undo and redo for the objects placed in a panorama: two arrows at the top left of the view. */
+.planner-steps { position: absolute; left: 42px; top: 5px; z-index: 6; display: flex; gap: 4px; }   /* to the right of the + and - buttons */
+.planner-step {
+  display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 30px; padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 8px; background: rgba(13, 17, 20, 0.78); color: #e9eef2; cursor: pointer;
+}
+.planner-step.flip svg { transform: scaleX(-1); }
+.planner-step:hover:not(:disabled) { background: rgba(40, 50, 58, 0.92); }
+.planner-step:focus-visible { outline: 2px solid #8fc7ff; outline-offset: 2px; }
+.planner-step:disabled { opacity: 0.4; cursor: default; }
+
+/* The rotate buttons say how far they turn, so they are not taken for undo and redo. */
+.object-bar button.turn { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; height: 34px; }
+.object-bar button.turn small { font-size: 8px; color: #a7b3bd; margin-top: 2px; letter-spacing: 0.02em; }
+.object-bar button.turn span { color: #fff; margin: 0; }
+.photo-row figcaption .cap-name { display: inline-block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+/* The scroll bar under the photos: grey, in browsers that do not take scrollbar-color. */
+@supports not (scrollbar-color: auto) {
+  .photo-row::-webkit-scrollbar { height: 10px; }
+  .photo-row::-webkit-scrollbar-thumb { background: #7d8791; border-radius: 5px; }
+  .photo-row::-webkit-scrollbar-track { background: transparent; }
+}
+
+/* Ways to the panoramas nearby: small arrows around the compass, each on its compass direction. */
+.compass.has-ways { right: 30px; bottom: 16px; }
+.compass.has-ways .compass-facing { margin-top: 20px; }
+.compass-ways { position: absolute; left: 38px; top: 38px; width: 0; height: 0; }
+/* The button is a square larger than the arrow drawn in it, so the arrow is easy to hit. */
+.compass-way { position: absolute; left: -14px; top: -14px; width: 28px; height: 28px; padding: 0; border: 0; background: none; cursor: pointer; }
+.compass-way::before {
+  content: ''; position: absolute; left: 5px; top: 5px; width: 18px; height: 18px;
+  background: #ffd166; clip-path: polygon(50% 0, 100% 100%, 50% 72%, 0 100%);
+}
+.compass-way { filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7)); }
+.compass-way:hover::before, .compass-way:focus-visible::before { background: #fff; }
+.compass-way:focus-visible { outline: none; }
+/* "Also here", "Nearby" and the way back: chips above the compass, or in its corner where there is none. */
+.ways-chips { position: absolute; right: 14px; bottom: 14px; z-index: 6; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.ways-chips.over-compass { bottom: 122px; }
+.ways-chips.over-ways { bottom: 158px; }
+.ways-chip, .ways-menu button {
+  font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(13, 17, 20, 0.82); color: #e9eef2; cursor: pointer; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ways-chip:hover, .ways-menu button:hover { background: rgba(40, 50, 58, 0.95); }
+.ways-chip:focus-visible, .ways-menu button:focus-visible { outline: 2px solid #8fc7ff; outline-offset: 2px; }
+.ways-menu { display: flex; flex-direction: column; align-items: stretch; gap: 3px; max-height: 240px; overflow-y: auto; padding: 4px; border-radius: 10px; background: rgba(13, 17, 20, 0.82); }
+.ways-menu[hidden] { display: none; }
+.ways-menu button { border-radius: 6px; border-color: transparent; background: none; text-align: left; }

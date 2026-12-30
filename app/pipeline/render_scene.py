@@ -23,8 +23,8 @@ The scene file, in metres east (x), north (y) and up (z) of any origin:
   size      [width, height] of the picture in pixels
   window    the part of the sphere the picture covers, as the stitcher records it:
             {haov, vaov, voffset} in degrees (left out: the whole sphere)
-  camera    {eye: [x, y, z], headingDeg}: the heading of the picture's middle,
-            clockwise from north. The picture is level.
+  camera    {eye: [x, y, z], headingDeg, pitchDeg, rollDeg}: the heading of the picture's middle,
+            clockwise from north, and how the picture leans (left out: level).
   light     {sky: [r, g, b]} a plain sky, or {environment: <file>} a whole-sphere
             picture (2:1, its middle at the camera's heading; composite.py makes one
             from a panorama), and optionally {sun: {azimuthDeg, elevationDeg, strength}}
@@ -268,7 +268,7 @@ def build_light(scene, S, mode):
 
 
 def build_camera(scene, S):
-    """A level panorama camera whose picture covers exactly the scene's window."""
+    """A panorama camera whose picture covers exactly the scene's window."""
     w = S.get("window") or {"haov": 360, "vaov": 180, "voffset": 0}
     data = bpy.data.cameras.new("camera")
     data.type = "PANO"
@@ -279,7 +279,13 @@ def build_camera(scene, S):
     data.clip_start, data.clip_end = 0.05, 5000
     cam = bpy.data.objects.new("camera", data)
     cam.location = S["camera"]["eye"]
-    cam.rotation_euler = (math.pi / 2, 0, -math.radians(S["camera"]["headingDeg"]))
+    # Level, facing its heading; then leaned as the picture leans (tilt.py): pitchDeg tips its
+    # middle up, rollDeg turns it clockwise. The lean is applied in the camera's own level frame.
+    from mathutils import Matrix
+    c = S["camera"]
+    cam.matrix_world = (Matrix.Translation(c["eye"]) @ Matrix.Rotation(-math.radians(c["headingDeg"]), 4, "Z")
+                        @ Matrix.Rotation(math.radians(c.get("pitchDeg", 0)), 4, "X") @ Matrix.Rotation(math.radians(c.get("rollDeg", 0)), 4, "Y")
+                        @ Matrix.Rotation(math.pi / 2, 4, "X"))
     scene.collection.objects.link(cam)
     scene.camera = cam
 

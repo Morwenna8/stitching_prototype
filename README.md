@@ -12,9 +12,16 @@ photos taken from that spot, and get back a stitched panorama pinned to the map.
   - `match.py` compares every photo with every other to work out the order of the
     sweep, leaves out photos that repeat a view or add nothing, and finds matching
     points between the neighbours that remain, including across very thin overlaps.
+    The points handed to Hugin are picked evenly over each overlap. With
+    `--depth=<model>` it also prefers points on distant things; on the three test
+    sets that made no measurable difference, so the server does not pass it.
     When the photos carry no lens data it works out the lens angle from the photos.
   - `build.py` aligns the photos with Hugin, places any photos that share nothing
     with their neighbours by estimate, then renders and blends the panorama.
+    A gap between photos up to 20 degrees wide is filled with pieces of the picture
+    on either side of it, so fences, kerbs and branches carry on across. That strip
+    looks like the scene but is made up; `paintedShare` in `pano.json` says how much
+    of the picture it is.
     The horizon comes from the tilt sensor reading that iPhones store in each photo.
   - `depth.py` estimates the distance to the scene in every direction and marks
     walkable ground, so objects can be placed on the real terrain. With the labelling
@@ -42,7 +49,12 @@ photos taken from that spot, and get back a stitched panorama pinned to the map.
     at most 10 m, to where they agree on north. Landmarks that agree only after a
     longer shift are refused as a mis-click. `fit.py` then tries to confirm and sharpen
     the result; when it cannot, the panorama is linked on the person's marks alone and
-    says so. While the server works, the viewer and the pin's popup say it is linking
+    says so. With three or more landmarks spread at least 60° apart, `tilt.py` also
+    works out how the picture leans (a hand-held sweep is often a degree or three off
+    level) from how far above or below the horizon each was marked, taking each to be
+    marked where it meets the ground; the proposals are then drawn through a camera
+    leaning the same way. Landmarks that disagree, or ask for more than 6°, leave the
+    picture level. While the server works, the viewer and the pin's popup say it is linking
     (the viewer can be closed meanwhile); when done the viewer says "Link successful"
     and the popup's "Linked to the map" turns green. Any stitched panorama can be
     linked or linked again this way, and objects already placed in it stay where they
@@ -66,6 +78,54 @@ photos taken from that spot, and get back a stitched panorama pinned to the map.
     the pin goes back, and a panorama that was linked is linked exactly as before, with
     its drawing of proposals, without being worked out again. Only the most recent move
     is kept, for the sitting it was made in.
+  - When some photos share nothing with the rest, a panorama can be made from just the
+    ones that join up. It keeps a **Photos** view showing every upload in order, the
+    gaps between the groups, and which photos are not in the panorama; a gap box takes
+    more photos and stitches again, and there is still a panorama if a gap remains.
+  - Where the camera moved between two photos, near things and far things cannot both
+    line up, and one of them shows double at the seam. After rendering, the stitcher
+    checks each join (`seam_check` in `build.py`): it matches what the two rendered
+    photos share and counts how much of it sits too far apart for a blend to hide. The
+    pin's popup says at how many joins that happened (`movedJoins`; every join's
+    figures are in `pano.json` under `seams`).
+  - A join that disagrees badly is bent to agree (`bend.py`, used by `bend_bad_joins`
+    in `build.py`): where half or more of what two photos share sits too far apart,
+    the disagreement across their overlap is measured point by point and each photo
+    is bent by its share of it, so near and far things both meet. The join is then
+    checked again, and the bend is kept only if it at least halved the disagreement;
+    otherwise the photos are left as rendered. Other joins are not touched. The bent
+    joins are listed in `pano.json` under `bentJoins`, and `movedJoins` and `seams`
+    hold the figures after bending. A thin thing close to the camera (a pole) in a
+    bent join can come out slightly wavy. Test: `python3 app/pipeline/tests/test_bend.py`.
+  - Photos to spare are used, not left out (`match.py`): one that lies between two
+    chosen photos, joins both and shows a view of its own goes back in between them.
+    The camera then moves less across each join, so something close to it (a pole)
+    sits nearer the same place in both photos and a seam can go round it. Only
+    photos repeating a view already covered are left out.
+  - A pair with 60 or more matches at reduced size is joined on those alone; only
+    weaker pairs are matched again at full size. That cut matching to about a quarter
+    of the time on test sets, with joins as well placed or better.
+  - Every photo starts the alignment turned by what its shared points say
+    (`align_run` in `build.py`). Started all facing one way, a circle of many heavily
+    overlapping photos could settle into a tangle.
+  - The stitcher chooses the seams itself (`steer` in `build.py`): for each join, the
+    path down the overlap along which the two photos differ least. It runs round
+    things the photos put in different places, such as a pole a metre from the camera,
+    so each comes whole from one photo. The blender is given those lines
+    (`--load-masks`) and only blends across them; if that fails it finds its own.
+  - Where one join of a circle could not be matched, the circle cannot fix the lens
+    angle, so the compass does: the lens is scaled until the matched turns agree with
+    the compass turns over the linked photos (at most 7%, and only when they span half
+    a circle or more). Without that the unmatched pair is laid too far over one another.
+  - A full circle fixes the lens angle: the turns between photos must add up to 360
+    degrees. The stitcher always fits the angle to that, since a phone's stated lens
+    length is nominal and a degree or two out squeezes every join. The sensed horizon
+    is applied by tilting the whole panorama as one piece, never photo by photo.
+  - In the Photos view a photo that is in the wrong place can be dragged to where it
+    belongs (or moved with Alt + left or right arrow), and **Restitch** below the
+    photos stitches again. With a changed order the photos are joined exactly as laid
+    out, with a gap wherever neighbours share nothing, until photos are added, when
+    the matcher orders them all again.
   - `fit.py` checks that rough pose against the surveyed streets. It moves the camera
     about (position, eye height, heading) to where the surveyed road, sidewalk and roof
     edges fall best on the picture's own edges. Nobody has marked where things really
@@ -89,17 +149,29 @@ photos taken from that spot, and get back a stitched panorama pinned to the map.
   voted away is hatched, and anything voted in over it covers the hatching; nothing is
   erased from the photo. `app/pipeline/SOURCES.md` records which Exit 12N code this
   follows and what is simplified.
-- **Drawing proposals in** — `app/pipeline/render_scene.py` and `composite.py`. Blender
-  draws a scene's objects from the camera's own position as a transparent picture,
-  lit by the panorama and hidden wherever the ground or a building stands in front,
-  and that picture is laid over the panorama. `after.py` runs the whole chain for one
-  panorama: fit, votes, Blender, overlay.
-- **Before and after** — after stitching, the server runs `after.py`. A linked panorama
-  with proposals in view gets a second picture, `after.jpg`. The viewer opens on the
-  photo; **Show proposals** switches to the drawing and back, looking the same way, and
-  **Redraw** draws it again from the votes as they stand (the button says when it was
-  last drawn). Objects placed by hand stay on the photo only. Nothing is drawn on a
-  panorama that is not linked: a wrong place is worse than none.
+- **Drawing proposals in** — `app/pipeline/shapes.py`. What the votes put in view is
+  turned into the same kind of shape as the objects people place: each model becomes a
+  box of the model's size, and each surface (a lane, a court, something voted away) the
+  outline of its area on the ground, all in metres from the camera in the panorama's
+  own frame. What the surveyed ground hides from the camera is left out (`sight` in
+  `shapes.py`): an object when neither its foot nor its top can be seen past a hill
+  or a surveyed building, and of a surface the parts that cannot. Trees hide nothing,
+  and a building the camera stands in or under is passed over.
+  `after.py` runs the chain for one panorama (fit, votes, shapes) and
+  writes `proposals.json`; it takes a few seconds.
+- **Before and after** — after stitching, the server runs `after.py`. The viewer opens
+  on the photo; **Show proposals** draws the shapes over it and takes them away again,
+  and **Redraw** works them out again from the votes as they stand (the button says
+  when it was last drawn). Pointing at a shape, or clicking it, shows what it is and
+  "proposal drawn from votes"; a click keeps the label up. Proposals cannot be moved.
+  Unlike a rendering, shapes are not hidden behind fences, trees or buildings. Nothing
+  is drawn on a panorama that is not linked: a wrong place is worse than none.
+- **Rendering proposals** (optional) — `app/pipeline/render_scene.py` and
+  `composite.py`. With `AFTER_RENDER=1` set for the server (or `after.py --render`),
+  Blender also draws the proposals from the camera's own position, lit by the panorama
+  and hidden wherever the ground or a building stands in front, and lays that over a
+  copy of the panorama as `after.jpg`. This takes minutes, and the viewer does not show
+  it; panoramas drawn before shapes were used still show theirs until redrawn.
 - **Placing objects** — `app/public/planner.js`. In the Look around view, click the
   ground to place a placeholder object, drag to move it, and rotate it. The ground
   carries on underneath trees, bushes and benches, so objects can be placed where
@@ -151,11 +223,12 @@ with the rest, which are placed by estimate in that order.
      https://huggingface.co/Xenova/segformer-b2-finetuned-ade-512-512/resolve/main/config.json
    ```
 
-6. **Blender** (optional, free, https://www.blender.org; version 5.2 was used). Draws
-   proposals into panoramas. The copy in `/Applications` is found by itself; to use
+6. **Blender** (optional, free, https://www.blender.org; version 5.2 was used). Only
+   for rendering proposals into a picture (`AFTER_RENDER=1`); the shapes the viewer
+   draws do not need it. The copy in `/Applications` is found by itself; to use
    one elsewhere, set the `BLENDER` environment variable to the program itself.
 
-The furniture models Blender draws are in `app/models/furniture` and need no setup;
+The furniture models (their sizes give the shapes; Blender draws them in full) are in `app/models/furniture` and need no setup;
 `app/models/furniture/SOURCE.md` says where they came from and how to rebuild them.
 
 ## Run
@@ -186,13 +259,18 @@ python3 app/pipeline/tests/test_surroundings.py
 python3 app/pipeline/tests/test_proposals.py
 python3 app/pipeline/tests/test_fit.py
 python3 app/pipeline/tests/test_skyline.py
+python3 app/pipeline/tests/test_tilt.py
+python3 app/pipeline/tests/test_shapes.py
+python3 app/pipeline/tests/test_match.py
 python3 app/pipeline/tests/test_render.py
 ```
 
 The first three need nothing and take a second (`test_surroundings.py --live` also
 fetches one real square from the public services). `test_fit.py` takes about twenty
 seconds: it draws a made-up survey as a known camera sees it and checks that the camera
-is found again, and that pictures of somewhere else are refused. The last needs Blender
+is found again, and that pictures of somewhere else are refused. `test_tilt.py` checks that a known lean is found again from landmarks and that Blender's
+camera leans the same way (about ten seconds, the Blender part skipped without Blender).
+`test_render.py` needs Blender
 and takes about four minutes: it draws a made-up place whose camera is known
 exactly and checks the picture against arithmetic. Add `--keep=<folder>` to look at
 the pictures it makes.

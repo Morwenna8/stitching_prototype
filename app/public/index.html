@@ -13,18 +13,40 @@
 <body>
   <header class="bar">
     <h1><a href="https://cityedit.org/" target="_blank" rel="noopener">CityEdit</a> <span>NYC panoramas</span></h1>
-    <p id="hint">Click the map or enter an address to create a panorama</p>
+    <p id="hint">Click the map, enter an address or drop photos to create a panorama</p>
     <form id="find" class="find" role="search">
       <input id="find-text" type="search" placeholder="Address or coordinates" aria-label="Address or coordinates in New York City" autocomplete="off">
       <button type="submit" class="btn">Drop pin</button>
-      <button type="button" id="undo-move" class="btn quiet plain" hidden title="Move the pin back to where it was (Ctrl+Z or ⌘Z)">Undo pin move</button>
+      <span class="undo-redo">
+        <button type="button" id="undo-move" class="btn quiet plain icon" disabled title="Undo the last pin move (Ctrl+Z or ⌘Z)" aria-label="Undo"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 14 4 9l5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button type="button" id="redo-move" class="btn quiet plain icon flip" disabled title="Redo the pin move (Ctrl+Shift+Z or ⇧⌘Z)" aria-label="Redo"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 14 4 9l5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </span>
       <span id="find-note" aria-live="polite"></span>
       <ul id="find-results" hidden></ul>
     </form>
-    <p id="count" aria-live="polite"></p>
+    <button type="button" id="add-photos" class="btn bar-upload" title="Upload photos without a pin: they go where they say they were taken. You can also drop photos or folders anywhere on the page.">Upload photos</button>
+    <input type="file" id="add-photos-input" accept="image/jpeg,image/png,image/heic,image/heif,image/tiff,.heic,.heif" multiple hidden>
+    <button type="button" id="side-toggle" class="btn quiet plain" aria-controls="side" aria-expanded="true">Hide panorama list</button>
   </header>
 
-  <main id="map" aria-label="Map of New York City"></main>
+  <div class="ground">
+    <main id="map" aria-label="Map of New York City"></main>
+    <div id="notices" class="notices" role="status" aria-live="polite"></div>
+    <aside id="side" class="side" aria-label="All panoramas">
+      <div class="side-head">
+        <h2>Panoramas</h2>
+        <div class="side-sort" role="group" aria-label="Order of the list">
+          <button type="button" id="sort-new" aria-pressed="true">Newest</button>
+          <button type="button" id="sort-name" aria-pressed="false">A–Z</button>
+        </div>
+      </div>
+      <form id="seek" class="side-search" role="search">
+        <input id="seek-text" type="search" placeholder="Search" aria-label="Search panoramas by name" autocomplete="off">
+      </form>
+      <div id="side-list" class="side-list"></div>
+    </aside>
+  </div>
+  <div id="drop-veil" class="drop-veil" hidden><p>Drop photos to put them on the map<small>They go where they say they were taken. A folder becomes one panorama with the folder's name.</small></p></div>
 
   <div id="viewer" class="viewer" hidden role="dialog" aria-modal="true" aria-labelledby="viewer-title">
     <div class="viewer-bar">

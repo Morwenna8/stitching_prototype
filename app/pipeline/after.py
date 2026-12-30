@@ -1,8 +1,8 @@
-"""Draw the voted proposals onto a panorama: the "after" picture.
+"""Work out the voted proposals as a panorama sees them.
 
 Usage: python3 after.py <pano.jpg> <pose.json> <out_dir> --votes=<file or API address>
-                        [--blender=<path>] [--models=<dir>] [--work=<dir>] [--offline] [--width=<px>]
-                        [--depth=<depth model.onnx>]
+                        [--render] [--blender=<path>] [--models=<dir>] [--work=<dir>] [--offline]
+                        [--width=<px>] [--depth=<depth model.onnx>]
 
 Steps, each printed as `stage <name>` as it starts:
   1. Finding its place: when the photos do not say which way the camera pointed, the
@@ -14,14 +14,17 @@ Steps, each printed as `stage <name>` as it starts:
      improve it, but when the fit is refused the person's heading stands and the
      panorama is linked on their word (`from: "tap"`, no measured error).
   2. Reading the votes: the map's submissions, tallied (proposals.py).
-  3. Drawing proposals: Blender renders what is voted in or away, as the panorama's own
-     camera sees it, hidden where the ground or a building stands in front
+  3. Drawing proposals: what is voted in or away becomes shapes in the panorama's own
+     frame (shapes.py), which the viewer draws over the photo in the same way as the
+     objects people place. With --render, Blender also renders them as the panorama's
+     camera sees them, hidden where the ground or a building stands in front
      (render_scene.py), and the result is laid over the panorama (composite.py).
 
 Writes into out_dir:
-  after.jpg    the panorama with the proposals drawn on it, the same size and window
-  after.json   what was drawn, from which votes, and when. No positions.
-When nothing voted in or away is in view, no picture is written and after.json says so.
+  proposals.json  the shapes: boxes and ground outlines, in metres from the camera
+  after.json      what was drawn, from which votes, and when. No positions.
+  after.jpg       with --render only: the panorama with the proposals rendered on it
+When nothing voted in or away is in view, only after.json is written, and it says so.
 
 Exit codes: 0 done (see after.json's `drawn`), 3 the pose was not accepted or there is
 no survey here, 4 the votes could not be read, 1 anything else.
@@ -38,7 +41,9 @@ sys.path.insert(0, str(HERE))
 import composite
 import fit as fitting
 import proposals
+import shapes
 import surroundings as S
+import tilt
 
 from PIL import Image
 
@@ -70,11 +75,12 @@ def scene_for(pose, found, drawn, pano_size, environment=None, width=MAX_WIDTH):
     if sun:
         light["sun"] = sun
     return {"size": [w, max(2, round(w * pano_size[1] / pano_size[0]))], "window": pose["window"],
-            "camera": {"eye": [x, y, S.height_at(found, x, y) + pose["eyeAboveGroundM"]], "headingDeg": pose["headingDeg"]},
+            "camera": {"eye": [x, y, S.height_at(found, x, y) + pose["eyeAboveGroundM"]], "headingDeg": pose["headingDeg"],
+                       "pitchDeg": pose.get("pitchDeg") or 0, "rollDeg": pose.get("rollDeg") or 0},
             "light": light, **S.scene_parts(found), "objects": drawn["objects"], "zones": drawn["zones"], "samples": 48}
 
 
-def run(pano_path, pose_path, out_dir, votes, blender=BLENDER, models=MODELS, work=None, offline=False, width=MAX_WIDTH, depth=None):
+def run(pano_path, pose_path, out_dir, votes, blender=BLENDER, models=MODELS, work=None, offline=False, width=MAX_WIDTH, depth=None, render=False):
     pano_path, pose_path, out_dir = Path(pano_path), Path(pose_path), Path(out_dir)
     pose = json.loads(pose_path.read_text())
     started = time.time()
@@ -105,6 +111,9 @@ def run(pano_path, pose_path, out_dir, votes, blender=BLENDER, models=MODELS, wo
             print("pose not accepted:", pose.get("why"))
             return 3
         found = S.surroundings(pose["position"]["lat"], pose["position"]["lon"], origin=origin, offline=offline)
+        # How the picture leans, from where the marked landmarks sit above or below its horizon.
+        pose = tilt.solve(pose, found, origin)
+        pose_path.write_text(json.dumps(pose, indent=1))
     except S.Outside:
         pose["why"] = "fit-no-survey-here"
         pose.setdefault("checks", {})["fit"] = {"accepted": False, "why": "no-survey-here"}
@@ -127,11 +136,19 @@ def run(pano_path, pose_path, out_dir, votes, blender=BLENDER, models=MODELS, wo
     after = out_dir / "after.jpg"
     if not drawn["objects"] and not drawn["zones"]:
         after.unlink(missing_ok=True)
+        (out_dir / "proposals.json").unlink(missing_ok=True)
         (out_dir / "after.json").write_text(json.dumps({**note, "drawn": False, "why": "nothing-in-view"}, indent=1))
         print("nothing voted in or away is in view")
         return 0
 
     stage("Drawing proposals")
+    camera = [eye[0], eye[1], S.height_at(found, eye[0], eye[1]) + pose["eyeAboveGroundM"]]
+    (out_dir / "proposals.json").write_text(json.dumps(shapes.build(drawn, pose, camera, models, found), separators=(",", ":")))
+    if not render:
+        after.unlink(missing_ok=True)
+        (out_dir / "after.json").write_text(json.dumps({**note, "drawn": True, "shapes": True, "seconds": round(time.time() - started, 1)}, indent=1))
+        print("drawn as shapes", f"{len(drawn['objects'])} objects {len(drawn['zones'])} zones")
+        return 0
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         tmp = Path(tmp)
         pano = Image.open(pano_path).convert("RGB")
@@ -151,7 +168,7 @@ def run(pano_path, pose_path, out_dir, votes, blender=BLENDER, models=MODELS, wo
             (tmp / "after.jpg").replace(after)
         else:
             after.unlink(missing_ok=True)
-    (out_dir / "after.json").write_text(json.dumps({**note, "drawn": seen, **({} if seen else {"why": "all-hidden"}), "seconds": round(time.time() - started, 1)}, indent=1))
+    (out_dir / "after.json").write_text(json.dumps({**note, "drawn": True, "shapes": True, "rendered": seen, "seconds": round(time.time() - started, 1)}, indent=1))
     print("drawn" if seen else "everything voted in or away is hidden from here", f"{len(drawn['objects'])} objects {len(drawn['zones'])} zones")
     return 0
 
@@ -162,7 +179,8 @@ def main():
     if len(args) != 3 or "votes" not in options:
         sys.exit(__doc__.split("\n\n")[1])
     sys.exit(run(*args, options["votes"], blender=options.get("blender", BLENDER), models=options.get("models", MODELS),
-                 work=options.get("work"), offline="offline" in options, width=int(options.get("width", MAX_WIDTH)), depth=options.get("depth")))
+                 work=options.get("work"), offline="offline" in options, width=int(options.get("width", MAX_WIDTH)), depth=options.get("depth"),
+                 render="render" in options))
 
 
 if __name__ == "__main__":

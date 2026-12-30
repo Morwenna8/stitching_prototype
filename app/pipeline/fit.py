@@ -116,12 +116,17 @@ def picture_edges(pano_path, window, width=None):
     return {"sharp": sharp / max(float(sharp.mean()), 1e-9), "wide": wide / max(float(wide.mean()), 1e-9)}
 
 
-def project(points, eye, heading, window):
-    """Surveyed points as places in the picture: (u, v, inside)."""
+def project(points, eye, heading, window, tilt=None):
+    """Surveyed points as places in the picture: (u, v, inside). `tilt` is the picture's
+    lean, (pitchDeg, rollDeg), where it is known (tilt.py); level without it."""
     d = points - eye
-    bearing = np.degrees(np.arctan2(d[:, 0], d[:, 1]))
-    pitch = np.degrees(np.arctan2(d[:, 2], np.hypot(d[:, 0], d[:, 1])))
-    yaw = (bearing - heading + 180) % 360 - 180
+    if tilt and (tilt[0] or tilt[1]):
+        import tilt as leaning
+        yaw, pitch = leaning.seen(points, eye, heading, tilt[0], tilt[1])
+    else:
+        bearing = np.degrees(np.arctan2(d[:, 0], d[:, 1]))
+        pitch = np.degrees(np.arctan2(d[:, 2], np.hypot(d[:, 0], d[:, 1])))
+        yaw = (bearing - heading + 180) % 360 - 180
     u = yaw / window["haov"] + 0.5
     v = (window["voffset"] + window["vaov"] / 2 - pitch) / window["vaov"]
     return u, v, (u >= 0) & (u < 1) & (v >= 0) & (v < 1)

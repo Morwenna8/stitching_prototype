@@ -32,7 +32,7 @@ from pathlib import Path
 
 EYE_ABOVE_GROUND = 1.5        # metres; a phone held at chest to eye level (as planner.js assumes)
 MAX_HEADING_SPREAD = 10.0     # degrees; photos whose compasses disagree by more are not trusted
-PIN_FAR = 100.0               # metres; a pin farther than this from the photos' GPS is remarked on
+PIN_FAR = 5.0                 # metres; a pin farther than this from the photos' GPS is remarked on
 SUN_NEAR = 10.0               # degrees; the brightest sky this close to the sun's place agrees with it
 EARTH = 111_320.0             # metres in a degree of latitude
 
