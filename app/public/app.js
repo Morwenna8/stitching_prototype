@@ -43,7 +43,10 @@
         };
         b.addEventListener('click', () => show(onMap.hasLayer(streets)));
         show(false);
-        return b;
+        // In a box of its own, which on the linking map keeps a margin round the button (style.css).
+        const box = L.DomUtil.create('div');
+        box.append(b);
+        return box;
       },
     });
     new Button({ position }).addTo(onMap);
@@ -387,56 +390,31 @@
     return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
   }
 
+  // Give a panorama a new name, from its popup or from the bar above it when open:
+  // true when the name was kept. The change can be undone like any other.
+  async function rename(p, name) {
+    const body = new FormData();
+    body.append('title', name);
+    const res = await fetch(`/api/panoramas/${p.id}`, { method: 'PATCH', body }).catch(() => null);
+    if (!res || !res.ok) {
+      const why = (res && (await res.json().catch(() => ({}))).error) || 'The name could not be saved.';
+      if (viewer.hidden) hint(why, true); else alert(why);   // the hint line is behind an open panorama
+      return false;
+    }
+    did(renameStep(p, p.title || '', name));
+    p.title = name;
+    refresh();
+    return true;
+  }
+
   function card(p, popup) {
     const title = p.title || 'Untitled panorama';
     const openEdit = () => {
       popup.setContent(editForm(p, popup));
       popup.getElement().querySelector('input[type="text"]').focus();
     };
-    // Pointing at the title (or reaching it with the keyboard) brings up a way to edit it.
-    // Its Edit button turns the name into a box right there: Enter or a click elsewhere
-    // keeps the new name, Escape leaves the old one.
-    const editTitle = el('button', { className: 'title-edit', type: 'button', textContent: 'Edit', title: 'Rename this panorama' });
-    const nameShown = el('span', { textContent: title });
-    editTitle.onclick = () => {
-      const input = el('input', { type: 'text', className: 'title-input', maxLength: 80, value: p.title || '', placeholder: 'Name this panorama' });
-      input.setAttribute('aria-label', 'Panorama name');
-      let over = false;
-      let doneButton = null;
-      const finish = async (keep) => {
-        if (over) return;
-        over = true;
-        const name = input.value.trim();
-        const back = () => { input.replaceWith(nameShown); doneButton.remove(); editTitle.hidden = false; };
-        if (!keep || name === (p.title || '')) return back();
-        const body = new FormData();
-        body.append('title', name);
-        const res = await fetch(`/api/panoramas/${p.id}`, { method: 'PATCH', body }).catch(() => null);
-        if (!res || !res.ok) {
-          hint((res && (await res.json().catch(() => ({}))).error) || 'The name could not be saved.', true);
-          return back();
-        }
-        did(renameStep(p, p.title || '', name));
-        p.title = name;
-        nameShown.textContent = name || 'Untitled panorama';
-        back();
-        refresh();
-      };
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
-      });
-      input.addEventListener('blur', () => finish(true));
-      // A small Done button beside the box keeps the name too.
-      doneButton = el('button', { className: 'title-edit title-done', type: 'button', textContent: 'Done', title: 'Keep this name' });
-      doneButton.addEventListener('mousedown', (e) => e.preventDefault());   // the box keeps the focus until the click
-      doneButton.onclick = () => finish(true);
-      nameShown.replaceWith(input, doneButton);
-      editTitle.hidden = true;
-      input.focus();
-      input.select();
-    };
-    const box = el('div', { className: 'card' }, el('h3', { className: 'titled' }, nameShown, editTitle));
+    // The name can be edited where it stands (title-edit.js).
+    const box = el('div', { className: 'card' }, el('h3', { className: 'titled' }, ...TitleEdit.make({ name: () => p.title || '', save: (name) => rename(p, name) })));
     guardClicks(box);
     const edit = el('button', { className: 'btn quiet plain', type: 'button', textContent: 'Edit' });
     edit.onclick = openEdit;
@@ -1835,12 +1813,25 @@
   function listed(row, id) {
     row.dataset.id = id;
     row.classList.toggle('current', id === sideCurrent);
-    row.onclick = () => {
+    row.onclick = (e) => {
+      // The second click of a double click finds the card already open: it is left as it is
+      // (closing and opening it again showed as a flicker) and the double click opens the panorama.
+      if (e.detail > 1 && markers.get(id)?.marker.isPopupOpen()) return;
       goToPano(id);
       row.focus({ preventScroll: true });
     };
     return row;
   }
+  // A double click on a row opens the panorama itself: a stitched one to look around in,
+  // one that could not be stitched on its Photos view, where its gaps are filled. Heard on
+  // the list, since the first click can have the rows drawn again before the second lands.
+  sideList.addEventListener('dblclick', (e) => {
+    const row = e.target.closest && e.target.closest('button.side-row');
+    const p = row && latest.find((x) => x.id === row.dataset.id);
+    if (!p || !viewer.hidden || sideEditing) return;
+    if (p.status === 'done') openViewer(p, row.querySelector('img'));
+    else if (p.status === 'failed' && p.gaps) openViewer(p, row.querySelector('img'), 'photos');
+  });
   sideList.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const rows = rowsInList();
@@ -1916,6 +1907,10 @@
       if (e.type === 'mousedown') e.preventDefault();
       return;                                             // the map gets the press, to start a drag
     }
+    // A press on the row of the panorama whose card is open leaves the card to the row's own
+    // click: put away here, the second press of a double click would close it and open it again.
+    const ownRow = t.closest('button.side-row');
+    if (ownRow && ownRow.dataset.id === sideCurrent && markers.get(sideCurrent)?.marker.isPopupOpen()) return;
     things.forEach((x) => x.close());
     // These put away what is open and then do their own job as well: the address box and
     // Drop pin, Upload photos, and the panoramas in the list.
@@ -2023,15 +2018,11 @@
     Object.values(views).forEach((view) => view.destroy());   // saves what was placed, then lets go
     views = {};
     arriving = looking;
-    // Proposals stay showing from one panorama to the next, where the next has them drawn.
-    keepProposals = showingAfter && !!(q.afterUrl || q.proposalsUrl);
     const opened = openViewer(q);
-    keepProposals = false;
     returnFocus = focus;     // closing still returns to where the viewer was opened from
     await opened;
   }
   let returnFocus = null;
-  let keepProposals = false;   // set while stepping to a neighbouring panorama with proposals showing
 
   // Whether the open panorama is shown with the voted proposals drawn on it. Objects are
   // placed on the panorama as photographed only, so the planner is left out of that view.
@@ -2084,6 +2075,7 @@
     // Placing objects needs to know where the horizon is, which only stitched panoramas record.
     const planner = p.view.type === 'sphere' && !(showingAfter && p.afterUrl) && !linking ? Planner.attach({
       holder, pano, view: { ...v, horizon: p.horizon }, ground: p.ground || null, objects: p.objects || [],
+      showOwn: Layers.yours, onPlacedHidden: Layers.placed, onLists: () => ProposalList.use(planner),
       onChange: (objects) => {
         p.objects = objects;
         fetch(`/api/panoramas/${p.id}/objects`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ objects }) })
@@ -2092,6 +2084,8 @@
       },
     }) : null;
     window.__planner = planner;   // handle for automated tests
+    Layers.use(planner);
+    ProposalList.use(planner);
     // The voted proposals are drawn by the planner, in the same way as placed objects.
     if (planner && p.proposalsUrl) shapesOf(p).then((shapes) => { if (shapes) planner.setProposals(shapes, showingAfter); });
     // A compass in the corner, for panoramas whose north is known. Its needle's red end
@@ -2430,7 +2424,9 @@
     if (!can) return;
     afterToggle.hidden = !drawn;
     afterToggle.setAttribute('aria-pressed', String(showingAfter && drawn));
-    afterToggle.textContent = showingAfter && drawn ? 'Showing proposals' : 'Show proposals';
+    afterToggle.textContent = showingAfter && drawn ? 'Hide other proposals' : 'Show other proposals';
+    // Your own proposals are the objects placed in a panorama that can be looked around in (layers.js).
+    Layers.offer(p.view && p.view.type === 'sphere' && !linking && !(showingAfter && p.afterUrl));
     afterRedraw.hidden = !p.canDraw || !!linking;
     if (linking) afterToggle.hidden = true;
     afterRedraw.disabled = !!p.drawing;
@@ -2767,8 +2763,8 @@
     const m = linking.map = L.map(linkMapBox, { zoomSnap: 0.5 }).setView(here, 18);
     groundToggle(m, L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxNativeZoom: 19, maxZoom: 22, attribution: '&copy; OpenStreetMap contributors' }).addTo(m), 'topright');
     L.circleMarker(here, { radius: 7, color: '#fff', weight: 2, fillColor: '#1e6fd9', fillOpacity: 1 }).addTo(m).bindTooltip('This panorama\'s pin');
-    // A click beside a button, in the margin its corner keeps, is not a click on the map.
-    linkMapBox.querySelectorAll('.leaflet-top, .leaflet-bottom.leaflet-right').forEach((corner) => {
+    // A click beside a button, in the margin each keeps round itself, is not a click on the map.
+    linkMapBox.querySelectorAll('.leaflet-top .leaflet-control').forEach((corner) => {
       L.DomEvent.disableClickPropagation(corner);
       L.DomEvent.disableScrollPropagation(corner);
     });
@@ -2965,10 +2961,9 @@
     current = p;
     origin = from;
     returnFocus = document.activeElement;
-    document.getElementById('viewer-title').textContent = p.title || 'Untitled panorama';
-    // A panorama opens as it was photographed, the proposals one press away, unless it
-    // was stepped to from a neighbour that had them showing.
-    showingAfter = keepProposals;
+    document.getElementById('viewer-title').replaceChildren(...TitleEdit.make({ name: () => p.title || '', save: (name) => rename(p, name) }));
+    // Whether others' proposals are showing is kept from the last panorama looked at
+    // (as layers.js keeps whether yours are); one that has none drawn shows the photo.
     const beingLinked = !!p.drawing && p.link && p.link.headingFrom === 'tap' && p.link.status !== 'linked';
     if (beingLinked && p.canCancelLink) sayLinking(p);
     else say(beingLinked ? LINKING : '');
@@ -3007,6 +3002,7 @@
     const stageBox = boxOf(stage);
     Object.values(views).forEach((view) => view.destroy());
     views = {};
+    ProposalList.close();
     viewer.hidden = true;
     if (!preparing) bloomClose(stageBox);
     origin = null;

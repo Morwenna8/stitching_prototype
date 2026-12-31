@@ -267,6 +267,11 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 [data-cursor="pointer"] .pnlm-ui, [data-cursor="pointer"] .pnlm-dragfix { cursor: pointer !important; }
 [data-cursor="move"] .pnlm-ui, [data-cursor="move"] .pnlm-dragfix { cursor: move !important; }
 [data-cursor="rotate"] .pnlm-ui, [data-cursor="rotate"] .pnlm-dragfix { cursor: alias !important; }
+/* Over a path's curve handle: a two-way arrow along the line the handle moves on. */
+[data-cursor="bend-ew"] .pnlm-ui, [data-cursor="bend-ew"] .pnlm-dragfix { cursor: ew-resize !important; }
+[data-cursor="bend-ns"] .pnlm-ui, [data-cursor="bend-ns"] .pnlm-dragfix { cursor: ns-resize !important; }
+[data-cursor="bend-nwse"] .pnlm-ui, [data-cursor="bend-nwse"] .pnlm-dragfix { cursor: nwse-resize !important; }
+[data-cursor="bend-nesw"] .pnlm-ui, [data-cursor="bend-nesw"] .pnlm-dragfix { cursor: nesw-resize !important; }
 
 .planner-status {
   position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 6; margin: 0;
@@ -282,21 +287,32 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 .planner-status-close:hover, .planner-status-close:focus-visible { opacity: 1; background: rgba(255, 255, 255, 0.18); outline: none; }
 
 .place-menu {
-  position: absolute; z-index: 8; width: 250px; max-height: calc(100% - 16px); overflow-y: auto;
-  padding: 10px; border-radius: var(--radius); background: var(--paper); color: var(--ink);
+  position: absolute; z-index: 8; width: 310px; max-height: min(calc(100% - 16px), 520px); overflow-y: auto; overscroll-behavior: contain;
+  padding: 10px 20px 10px 10px;   /* the wider right side is where the scroll bar runs, clear of the rows */ border-radius: var(--radius); background: var(--paper); color: var(--ink);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
 }
 .place-menu h3 { margin: 2px 4px 6px; font-size: 14px; }
 .place-menu h4 { margin: 8px 4px 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-soft); }
 .place-menu button {
-  display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px; border: 0; border-radius: 6px;
+  box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px; border: 0; border-radius: 6px;
   background: none; font: inherit; font-size: 13px; text-align: left; color: var(--ink); cursor: pointer;
 }
 .place-menu button:hover, .place-menu button:focus-visible { background: var(--wash); outline: none; }
 .place-menu button:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
 .place-menu i { flex: none; width: 12px; height: 12px; border-radius: 3px; }
 .place-menu span { flex: 1; }
-.place-menu small { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.place-menu small { color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The list of what can be placed (place-menu.js): a search, the sections, and each section's options under it. */
+.place-search { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-size: 13px; background: var(--paper); color: var(--ink); }
+.place-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+/* Offered above the list when something has been copied. */
+.place-menu .place-paste { margin-bottom: 6px; font-weight: 600; border: 1px solid var(--line); }
+.place-section b { flex: none; width: 10px; font-weight: 400; color: var(--ink-soft); transition: transform 0.12s; }
+.place-section[aria-expanded="true"] { font-weight: 600; }
+.place-section[aria-expanded="true"] b { transform: rotate(90deg); }
+.place-under { margin: 0 0 4px 11px; padding-left: 6px; border-left: 2px solid var(--line); }
+.place-option em { display: block; font-style: normal; font-size: 11px; color: var(--ink-soft); }
+.place-none { margin: 8px 6px; font-size: 13px; color: var(--ink-soft); }
 
 /* Controls for the selected object: fixed in the top right corner of the view. */
 .object-bar {
@@ -341,6 +357,28 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 .bar-btn:hover:not(:disabled) { background: #2c3740; }
 .bar-btn:focus-visible { outline: 2px solid #8fc7ff; outline-offset: 2px; }
 .bar-btn:disabled { opacity: 0.6; cursor: default; }
+/* A show/hide button and its square list button, as one rectangle split in two.
+   The pair goes when its show/hide button is hidden. */
+.split-btn { display: inline-flex; align-items: stretch; flex: none; white-space: nowrap; }
+.split-btn:has(> .bar-btn[hidden]) { display: none; }
+.split-btn > .bar-btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-btn > .split-list { border-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0; width: 30px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.split-btn > .split-list[aria-expanded="true"] { background: #627381; }
+/* The list of proposals beside an open panorama: the panorama list's look, in the viewer. */
+.plist { color: var(--ink); }
+.plist .side-head { gap: 8px; }
+.plist .side-head h2 { color: var(--ink); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A row of the proposals list with its eye button, which shows when the row is pointed at, marked, or hidden. */
+.plist-item { position: relative; }
+.plist-item .side-row { padding-right: 34px; }
+.plist-item.unseen .side-row > * { opacity: 0.45; }
+.plist-eye { position: absolute; right: 5px; top: calc(50% - 2px); transform: translateY(-50%); display: none; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--ink-soft); cursor: pointer; }
+.plist-item:hover .plist-eye, .plist-item:focus-within .plist-eye, .plist-item.unseen .plist-eye, .side-row.current + .plist-eye { display: inline-flex; }
+/* The struck-through eye (on a proposal that is showing) a shade lighter than the open one. */
+.plist-item:not(.unseen) .plist-eye { color: color-mix(in srgb, var(--ink-soft) 65%, #fff); }
+.plist-item .plist-eye:hover, .plist-item .plist-eye:focus-visible { background: rgba(0, 0, 0, 0.08); color: var(--ink); outline: none; }
+.plist-swatch { flex: none; width: 14px; height: 14px; margin: 0 4px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.25); }
+.viewer.linking .plist { display: none; }
 .bar-btn[aria-pressed="true"] { background: #e6ecf0; color: #161c21; border-color: #e6ecf0; font-weight: 600; }
 
 /* Linking a panorama to the map by one landmark: a line of instructions, and a map beside the panorama. */
@@ -398,13 +436,15 @@ body { display: flex; flex-direction: column; background: var(--wash); }
 .link-here { display: block; width: 14px; height: 14px; border-radius: 50%; background: #1e6fd9; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
 .link-map .maplibregl-ctrl-top-right .maplibregl-ctrl { margin: 10px 10px 0 0; }
 .link-map.maplibregl-map { font: inherit; }
-/* The corners holding the linking map's buttons take clicks themselves, with a margin
-   round the buttons, so a click that just misses a button does not mark a landmark. */
-.link-map .maplibregl-ctrl-top-right, .link-map .maplibregl-ctrl-bottom-right,
-.link-map .leaflet-top, .link-map .leaflet-bottom.leaflet-right { pointer-events: auto; cursor: default !important; }
-.link-map .maplibregl-ctrl-top-right, .link-map .leaflet-top.leaflet-right { padding: 0 0 18px 18px; }
-.link-map .maplibregl-ctrl-bottom-right, .link-map .leaflet-bottom.leaflet-right { padding: 18px 0 0 18px; }
-.link-map .leaflet-top.leaflet-left { padding: 0 18px 18px 0; }
+/* Each button of the linking map keeps a 5px margin round itself that takes clicks, so a
+   click that just misses a button does not mark a landmark. The corner they stand in does
+   not: between and beside the buttons the map is clicked as anywhere. */
+.link-map .maplibregl-ctrl-top-right .maplibregl-ctrl::before, .link-map .leaflet-top .leaflet-control::before { content: ""; position: absolute; inset: -5px; z-index: -1; cursor: default; }
+.link-map .maplibregl-ctrl-top-right .maplibregl-ctrl, .link-map .leaflet-top .leaflet-control { cursor: default !important; }
+/* Not the bottom corner: it holds only the maps' credit line, which is as wide as the map
+   when the map is narrow, and with a margin it kept a whole strip of the map from being
+   clicked. The credit's own words still take their clicks. */
+.link-map .maplibregl-ctrl-bottom-right .maplibregl-ctrl, .link-map .leaflet-bottom.leaflet-right .leaflet-control { cursor: default !important; }
 
 /* Landmark markers can be dragged until Link is pressed. */
 .landmark-number, .pnlm-hotspot.landmark-spot { cursor: grab; touch-action: none; }
@@ -482,6 +522,15 @@ body { display: flex; flex-direction: column; background: var(--wash); }
   opacity: 0; transition: opacity 0.12s ease;
 }
 .card h3.titled:hover .title-edit, .title-edit:focus-visible { opacity: 1; }
+/* The same in the bar above an open panorama, on its dark ground. */
+.viewer-bar h2.titled { display: flex; align-items: center; gap: 8px; overflow: visible; }
+.viewer-bar h2.titled > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.viewer-bar h2.titled:hover .title-edit { opacity: 1; }
+.viewer-bar h2.titled .title-edit { background: #222b32; color: #c9d3db; border-color: #4a5661; }
+.viewer-bar h2.titled .title-edit:hover { color: #fff; border-color: #8a97a3; }
+.viewer-bar h2.titled .title-done { opacity: 1; }
+.viewer-bar h2.titled .title-input { flex: 0 1 320px; min-width: 0; margin: -3px 0; padding: 1px 5px; border: 1px solid #4a5661; border-radius: 5px; background: #0d1114; color: #fff; font: inherit; outline: none; }
+.viewer-bar h2.titled .title-input::placeholder { font-weight: 400; color: #8a97a3; }
 .title-edit:hover { color: var(--ink); border-color: var(--ink-soft); }
 @media (hover: none) { .title-edit { display: none; } }   /* nothing to hover with: the Edit button below does it */
 .card .linkish.move-pin { font-size: 10px; margin: -4px 0 10px; }
@@ -635,7 +684,11 @@ button.side-row:hover, button.side-row:focus-visible { border-color: var(--accen
 
 /* Undo and redo of a pin move: two small arrows beside Drop pin. */
 .undo-redo { display: inline-flex; gap: 4px; }
-.btn.icon { display: inline-flex; align-items: center; justify-content: center; padding: 0; width: 32px; align-self: stretch; min-height: 30px; }
+/* As tall as a button with words, wherever it stands: it keeps that button's padding above and
+   below, around a line of text that holds nothing, and the arrow does not add to the line's height. */
+.btn.icon { display: inline-flex; align-items: center; justify-content: center; padding-left: 0; padding-right: 0; width: 30px; }
+.btn.icon::before { content: "\200b"; width: 0; }
+.btn.icon svg { margin-block: -3px; }
 .btn.icon.flip svg { transform: scaleX(-1); }
 .btn.icon:disabled { opacity: 0.35; cursor: default; }
 .btn.icon:disabled:hover { color: var(--ink-soft); border-color: var(--line); }
@@ -644,12 +697,14 @@ button.side-row:hover, button.side-row:focus-visible { border-color: var(--accen
 .planner-steps { position: absolute; left: 42px; top: 5px; z-index: 6; display: flex; gap: 4px; }   /* to the right of the + and - buttons */
 .planner-step {
   display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 30px; padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 8px; background: rgba(13, 17, 20, 0.78); color: #e9eef2; cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.6); border-radius: 8px; background: rgba(13, 17, 20, 0.78); color: #e9eef2; cursor: pointer;
 }
 .planner-step.flip svg { transform: scaleX(-1); }
 .planner-step:hover:not(:disabled) { background: rgba(40, 50, 58, 0.92); }
 .planner-step:focus-visible { outline: 2px solid #8fc7ff; outline-offset: 2px; }
-.planner-step:disabled { opacity: 0.4; cursor: default; }
+/* Switched off, the arrow fades but the box keeps its outline, so it still shows against a dark picture. */
+.planner-step:disabled { cursor: default; border-color: rgba(255, 255, 255, 0.4); }
+.planner-step:disabled svg { opacity: 0.4; }
 
 /* The rotate buttons say how far they turn, so they are not taken for undo and redo. */
 .object-bar button.turn { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1; height: 34px; }
@@ -689,3 +744,7 @@ button.side-row:hover, button.side-row:focus-visible { border-color: var(--accen
 .ways-menu { display: flex; flex-direction: column; align-items: stretch; gap: 3px; max-height: 240px; overflow-y: auto; padding: 4px; border-radius: 10px; background: rgba(13, 17, 20, 0.82); }
 .ways-menu[hidden] { display: none; }
 .ways-menu button { border-radius: 6px; border-color: transparent; background: none; text-align: left; }
+
+/* Quick tooltips (tips.js), in place of the browser's slow ones. */
+.quick-tip { position: fixed; z-index: 10000; width: max-content; max-width: calc(100vw - 12px); padding: 4px 8px; border-radius: 4px; background: rgba(60, 64, 67, 0.96); color: #fff; font: 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; pointer-events: none; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3); }
+.quick-tip[hidden] { display: none; }

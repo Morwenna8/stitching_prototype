@@ -176,6 +176,49 @@ photos taken from that spot, and get back a stitched panorama pinned to the map.
   ground to place a placeholder object, drag to move it, and rotate it. The ground
   carries on underneath trees, bushes and benches, so objects can be placed where
   those stand; buildings and fences cannot be replaced.
+- **How voted proposals look** — `app/public/proposal-style.js`. The proposals drawn from
+  the votes use the same plain shapes and section colours as what people place: each piece
+  of furniture takes the catalogue's shape for its model, at the size the votes drew it,
+  and each takes the colour of its type's section. A panorama drawn before this was added
+  shows the new colours at once and the new shapes after **Redraw**.
+- **Curving a path** — `app/public/path-curve.js`. A selected path shows square
+  handles along its middle line, one about every 2 m (more as it is made longer); dragging one sideways bends the path tightly at
+  that spot. The curve is kept with the object as one sideways offset in metres per handle. Double-clicking
+  the selected path adds a handle there, and double-clicking a handle (not an end) takes it
+  away; the path then keeps where its handles stand as `joints`, fractions of its length.
+- **Duplicate and keys** — `app/public/planner.js`. A selected object's bar has **Duplicate**
+  (also Ctrl or ⌘ D), which places a copy beside it. Delete or Backspace removes the selected
+  object, the arrow keys nudge it (Shift for bigger steps), and Escape deselects.
+- **Several at once** — `app/public/planner.js`. Ctrl-click (⌘-click on a Mac) adds an object
+  to the selection or takes it out; Ctrl or ⌘ A selects all of yours. Dragging one moves
+  them all, the rotate handle and buttons turn them as a group about their middle, and the
+  bar, the arrow keys and Delete act on them all. **Group** in the bar keeps them together,
+  so a click on one selects them all (each carries the same `group` name); **Ungroup** sets
+  them loose.
+- **Copy and paste** — `app/public/planner.js`. **Copy** in the bar (or Ctrl or ⌘ C) copies what
+  is selected; Ctrl or ⌘ V pastes it on the ground under the pointer, and the place menu
+  offers **Paste … here** at a clicked spot. What was copied can be pasted into another
+  panorama until the page is reloaded.
+  Long boxes are cut into short slices that follow the line; posts, trees and stripes
+  ride along it whole. Straighten, in the object's bar, takes the curve out.
+- **Objects on a slope** — `app/public/slope.js`. A placed object lies on the hillside under
+  it: the ground's height is read from the terrain map at a grid of spots under the
+  footprint and a plane is fitted to them. Slabs, seats and fences lie along the slope;
+  posts, walls and trees stay plumb and stand on it. Under 3° is drawn level and the
+  steepest drawn is 35°. The slope is worked out from the map each time, not saved.
+- **Ground maps** — `app/ground-map.js` runs `pipeline/depth.py` when a panorama is
+  stitched. Fences, railings, poles and vehicles are never ground, even where their tops
+  look level (rules 2). Maps made before that rule are made again, without re-stitching,
+  by `curl -X POST localhost:4321/api/ground/remake` (about 15 s a panorama;
+  `curl localhost:4321/api/ground` says how far it has got; `?id=<id>` remakes one).
+- **What can be placed** — `app/public/catalog.js` and `app/public/place-menu.js`. The
+  menu offers the options of Exit 12N's "Add a proposal" menu, by the names in Exit 12N's
+  own files (`40-vote-on-proposals`: `nyc-proposal-types.json`, `proposal-families.json`).
+  They are sorted into this project's own sections of things alike (paths, seating,
+  courts and so on), each section in a colour of its own, and the shapes are this
+  project's, plain boxes. Exit 12N's paths are placed as a 12 m strip that the length
+  slider makes longer or shorter. The types offered before this list are kept in the
+  catalogue as retired, so what was placed with them still shows.
 
 Photos should be taken from one spot. They can be uploaded in any order and can
 include more than the panorama needs; the pin's popup says how many were used and

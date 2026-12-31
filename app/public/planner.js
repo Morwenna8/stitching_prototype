@@ -22,61 +22,42 @@ window.Planner = (function () {
   const NEAR = 0.2;            // metres; near clipping distance
   const RAD = Math.PI / 180;
 
-  // Placeholder shapes. Each part is a box: w (across), d (front to back), h (tall),
-  // optionally offset by dx / dz and lifted by y. Sizes in metres. `stretch` names the
-  // axis ('w' or 'd') along which the object can be made longer or shorter.
-  const CATEGORIES = [
-    { name: 'Seating', color: [201, 120, 40], items: [
-      { type: 'bench', name: 'Bench', parts: [{ w: 1.8, d: 0.55, h: 0.45 }, { w: 1.8, d: 0.1, h: 0.85, dz: -0.28 }] },
-      { type: 'picnic-table', name: 'Picnic table', parts: [{ w: 1.8, d: 0.8, h: 0.75 }, { w: 1.8, d: 0.3, h: 0.45, dz: 0.7 }, { w: 1.8, d: 0.3, h: 0.45, dz: -0.7 }] },
-    ] },
-    { name: 'Greenery', color: [46, 140, 70], items: [
-      { type: 'tree', name: 'Tree', parts: [{ w: 0.4, d: 0.4, h: 2.5 }, { w: 3.5, d: 3.5, h: 3.5, y: 2.5 }] },
-      { type: 'planter', name: 'Planter', parts: [{ w: 1.2, d: 1.2, h: 0.6 }, { w: 1.0, d: 1.0, h: 0.5, y: 0.6 }] },
-      { type: 'garden', name: 'Community garden', parts: [{ w: 6, d: 4, h: 0.4 }] },
-    ] },
-    { name: 'Recreation', color: [150, 80, 190], items: [
-      { type: 'playground', name: 'Playground', parts: [{ w: 8, d: 8, h: 0.05 }, { w: 3, d: 3, h: 2.5 }] },
-      { type: 'half-court', name: 'Basketball half court', parts: [{ w: 15, d: 14, h: 0.03 }, { w: 0.3, d: 0.3, h: 3.05, dz: -6.5 }, { w: 1.8, d: 0.1, h: 1.05, y: 2.9, dz: -6.2 }] },
-      { type: 'dog-run', name: 'Dog run', parts: [{ w: 10, d: 0.08, h: 1.2, dz: 3 }, { w: 10, d: 0.08, h: 1.2, dz: -3 }, { w: 0.08, d: 6, h: 1.2, dx: 5 }, { w: 0.08, d: 6, h: 1.2, dx: -5 }] },
-    ] },
-    { name: 'Getting around', color: [30, 120, 210], items: [
-      { type: 'bike-path', name: 'Bike path', stretch: 'd', parts: [{ w: 2, d: 12, h: 0.03 }] },
-      { type: 'bike-rack', name: 'Bike rack', parts: [{ w: 2, d: 0.6, h: 0.9 }] },
-      { type: 'bus-shelter', name: 'Bus shelter', parts: [{ w: 4, d: 0.1, h: 2.4, dz: -0.7 }, { w: 4, d: 1.5, h: 0.12, y: 2.4 }] },
-    ] },
-    { name: 'Street furniture', color: [95, 105, 120], items: [
-      { type: 'street-light', name: 'Street light', parts: [{ w: 0.25, d: 0.25, h: 5 }, { w: 0.3, d: 1.0, h: 0.2, y: 5, dz: 0.4 }] },
-      { type: 'bin', name: 'Litter bin', parts: [{ w: 0.6, d: 0.6, h: 1.0 }] },
-    ] },
-  ];
+  // What can be placed, and the shape of each as boxes, comes from catalog.js: a box is w
+  // (across), d (front to back), h (tall), optionally offset by dx / dz and lifted by y, in
+  // metres. `stretch` names the axis ('w' or 'd') along which a type can be made longer or
+  // shorter; a box marked `fixed` keeps its own size then and only moves.
   const CATALOG = {};
-  for (const cat of CATEGORIES) {
-    for (const item of cat.items) {
-      // Footprint: the box on the ground that encloses every part.
-      let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, top = 0;
-      for (const p of item.parts) {
-        x0 = Math.min(x0, (p.dx || 0) - p.w / 2); x1 = Math.max(x1, (p.dx || 0) + p.w / 2);
-        z0 = Math.min(z0, (p.dz || 0) - p.d / 2); z1 = Math.max(z1, (p.dz || 0) + p.d / 2);
-        top = Math.max(top, (p.y || 0) + p.h);
-      }
-      CATALOG[item.type] = { ...item, color: cat.color, bounds: { x0, x1, z0, z1, top } };
+  for (const item of Object.values(Catalog.types)) {
+    // Footprint: the box on the ground that encloses every part.
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, top = 0;
+    for (const p of item.parts) {
+      x0 = Math.min(x0, (p.dx || 0) - p.w / 2); x1 = Math.max(x1, (p.dx || 0) + p.w / 2);
+      z0 = Math.min(z0, (p.dz || 0) - p.d / 2); z1 = Math.max(z1, (p.dz || 0) + p.d / 2);
+      top = Math.max(top, (p.y || 0) + p.h);
     }
+    CATALOG[item.type] = { ...item, bounds: { x0, x1, z0, z1, top } };
   }
 
   // An object's parts and footprint at its own length. obj.len multiplies the size
   // along the type's stretch axis (1 = as listed); other types ignore it.
-  function shapeOf(obj) {
+  function straightShapeOf(obj) {
     if (obj.shape) return obj.shape;       // a voted proposal carries its own boxes
     const item = CATALOG[obj.type];
     const f = item.stretch && obj.len > 0 ? obj.len : 1;
     if (f === 1) return item;
     const b = item.bounds;
     if (item.stretch === 'd') {
-      return { parts: item.parts.map((p) => ({ ...p, d: p.d * f, dz: (p.dz || 0) * f })), bounds: { ...b, z0: b.z0 * f, z1: b.z1 * f } };
+      return { parts: item.parts.map((p) => ({ ...p, d: p.fixed ? p.d : p.d * f, dz: (p.dz || 0) * f })), bounds: { ...b, z0: b.z0 * f, z1: b.z1 * f } };
     }
-    return { parts: item.parts.map((p) => ({ ...p, w: p.w * f, dx: (p.dx || 0) * f })), bounds: { ...b, x0: b.x0 * f, x1: b.x1 * f } };
+    return { parts: item.parts.map((p) => ({ ...p, w: p.fixed ? p.w : p.w * f, dx: (p.dx || 0) * f })), bounds: { ...b, x0: b.x0 * f, x1: b.x1 * f } };
   }
+  // A curved path's long boxes are cut into slices that each follow its line (path-curve.js).
+  function shapeOf(obj) {
+    const shape = straightShapeOf(obj);
+    return obj.curve ? { parts: PathCurve.slices(shape.parts), bounds: shape.bounds } : shape;
+  }
+  // Where a spot of an object's straight shape lies: the same spot, or along its curve.
+  const bent = (obj, lx, lz, about = null) => (obj.curve ? PathCurve.bend(obj.curve, straightShapeOf(obj).bounds, lx, lz, about, obj.joints) : [lx, lz]);
   const colourOf = (obj) => obj.colour || CATALOG[obj.type].color;
   // A voted proposal's boxes, with the footprint that encloses them (see CATALOG above).
   function boxed(parts) {
@@ -217,33 +198,59 @@ window.Planner = (function () {
   // tips forward, about its base, so a little more of the top shows. Seen almost
   // edge-on, a perfectly level object looks flatter than the ground around it in the
   // photo. The lean grows with distance (TILT_PER_M degrees per metre) up to TILT_MAX.
+  //
+  // On a hillside the object lies on the slope found under it (obj.slope, from slope.js: the
+  // rise per metre east and north). A spot is lifted by the slope's rise where it is, or,
+  // given `stands` (the local middle of an upright box), by the rise there: a post stays
+  // plumb and stands on the slope, a slab lies along it.
   const TILT_PER_M = 0.08, TILT_MAX = 5;
-  function place(obj, lx, lz, y = 0) {
+  function place(obj, lx, lz, y = 0, stands = null) {
     const s = Math.sin(obj.rot * RAD), c = Math.cos(obj.rot * RAD);
     const ox = lx * c + lz * s, oz = -lx * s + lz * c;
+    let rise = 0;
+    if (obj.slope) {
+      const [ax, az] = stands || [lx, lz];
+      rise = obj.slope[0] * (ax * c + az * s) + obj.slope[1] * (-ax * s + az * c);
+    }
     const flat = Math.hypot(obj.x, obj.z);
     const tilt = Math.min(TILT_MAX, TILT_PER_M * flat) * RAD;
-    if (flat < 1e-6 || tilt === 0) return [obj.x + ox, obj.y + y, obj.z + oz];
+    if (flat < 1e-6 || tilt === 0) return [obj.x + ox, obj.y + y + rise, obj.z + oz];
     // Turn the offset about the level axis that lies across the line of sight.
     const ux = obj.x / flat, uz = obj.z / flat;
     const along = ox * ux + oz * uz;
     const shift = along * Math.cos(tilt) - y * Math.sin(tilt) - along;
-    return [obj.x + ox + shift * ux, obj.y + y * Math.cos(tilt) + along * Math.sin(tilt), obj.z + oz + shift * uz];
+    return [obj.x + ox + shift * ux, obj.y + y * Math.cos(tilt) + along * Math.sin(tilt) + rise, obj.z + oz + shift * uz];
   }
 
+  const RISES = 0.3;   // metres; a box with its top above this hides what is drawn behind it
   // The faces of an object's boxes in world space, each with a shade and a depth.
   function facesOf(obj) {
     const faces = [];
     for (const part of shapeOf(obj).parts) {
       const dx = part.dx || 0, dz = part.dz || 0, y0 = part.y || 0, y1 = y0 + part.h;
-      const corner = (ix, iz, y) => place(obj, dx + (ix * part.w) / 2, dz + (iz * part.d) / 2, y);
+      const about = part.sliced ? null : [dx, dz];   // a short box rides a curved path whole
+      const stands = obj.slope && !Slope.flat(part) ? bent(obj, dx, dz) : null;
+      const corner = (ix, iz, y) => place(obj, ...bent(obj, dx + (ix * part.w) / 2, dz + (iz * part.d) / 2, about), y, stands);
       const ring = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
-      faces.push({ shade: 1.12, points: ring.map(([ix, iz]) => corner(ix, iz, y1)) });
-      if (y0 > 0) faces.push({ shade: 0.6, points: ring.map(([ix, iz]) => corner(ix, iz, y0)) });
+      const from = faces.length;
+      // A slice of a curved path's long box: `outer` lists the sides of a face (each from one
+      // point to the next) that are the box's own edges, and `inner` marks a wall that only
+      // divides one slice from the next. Drawn as one piece, the path shows the first and not the second.
+      const cut = part.sliced, back = cut && cut !== 'first', front = cut && cut !== 'last';   // joined to another slice there
+      const flatSides = cut ? [...(back ? [] : [0]), 1, ...(front ? [] : [2]), 3] : null;
+      faces.push({ shade: 1.12, points: ring.map(([ix, iz]) => corner(ix, iz, y1)), outer: flatSides });
+      if (y0 > 0) faces.push({ shade: 0.6, points: ring.map(([ix, iz]) => corner(ix, iz, y0)), outer: flatSides });
       ring.forEach(([ix, iz], i) => {
         const [jx, jz] = ring[(i + 1) % 4];
-        faces.push({ shade: i % 2 ? 0.74 : 0.9, points: [corner(ix, iz, y0), corner(jx, jz, y0), corner(jx, jz, y1), corner(ix, iz, y1)] });
+        const wall = { shade: i % 2 ? 0.74 : 0.9, points: [corner(ix, iz, y0), corner(jx, jz, y0), corner(jx, jz, y1), corner(ix, iz, y1)] };
+        if (cut) {
+          if ((i === 0 && back) || (i === 2 && front)) wall.inner = true;
+          else if (i % 2) wall.outer = [0, 2, ...(back ? [] : [i === 1 ? 3 : 1]), ...(front ? [] : [i === 1 ? 1 : 3])];   // a long side: its foot and top, and an upright where the box ends
+        }
+        faces.push(wall);
       });
+      // A box that rises off the ground can stand in front of the outline drawn round the object's foot.
+      if (y1 > RISES) for (let i = from; i < faces.length; i++) faces[i].rises = true;
     }
     for (const f of faces) {
       const c = [0, 1, 2].map((i) => f.points.reduce((s, p) => s + p[i], 0) / f.points.length);
@@ -254,12 +261,19 @@ window.Planner = (function () {
 
   function footprint(obj, margin = 0) {
     const b = shapeOf(obj).bounds;
-    return [[b.x0 - margin, b.z0 - margin], [b.x1 + margin, b.z0 - margin], [b.x1 + margin, b.z1 + margin], [b.x0 - margin, b.z1 + margin]]
-      .map(([lx, lz]) => place(obj, lx, lz, 0.01));
+    const corners = [[b.x0 - margin, b.z0 - margin], [b.x1 + margin, b.z0 - margin], [b.x1 + margin, b.z1 + margin], [b.x0 - margin, b.z1 + margin]];
+    if (!obj.curve) return corners.map(([lx, lz]) => place(obj, lx, lz, 0.01));
+    // Round a curved path: up one side and back down the other.
+    const STEPS = 16, z0 = b.z0 - margin, z1 = b.z1 + margin, at = (i) => z0 + ((z1 - z0) * i) / STEPS;
+    const ring = [];
+    for (let i = 0; i <= STEPS; i++) ring.push([b.x1 + margin, at(i)]);
+    for (let i = STEPS; i >= 0; i--) ring.push([b.x0 - margin, at(i)]);
+    return ring.map(([lx, lz]) => place(obj, ...bent(obj, lx, lz), 0.01));
   }
 
   // The rotate handle sits on the ground just in front of the object.
-  const handlePoint = (obj) => place(obj, 0, shapeOf(obj).bounds.z1 + 0.8, 0.01);
+  const HANDLE_GAP = 0.8;   // metres from the front edge to the handle
+  const handlePoint = (obj) => place(obj, ...bent(obj, 0, shapeOf(obj).bounds.z1 + HANDLE_GAP), 0.01);
 
   // Radius of the rotate handle in pixels. It shrinks with the object's apparent size
   // (0.2 m on the ground, between 3 and 8 px) so that it does not cover a distant object.
@@ -270,8 +284,22 @@ window.Planner = (function () {
   // shrinks to almost nothing, so the handle is pushed out along the same screen
   // direction until there is a clear gap. Returns null when it is behind the camera.
   function handleOnScreen(cam, obj) {
-    const a = toCamera(cam, place(obj, 0, shapeOf(obj).bounds.z1, 0.01));
-    const b = toCamera(cam, handlePoint(obj));
+    return handleBetween(cam, place(obj, ...bent(obj, 0, shapeOf(obj).bounds.z1), 0.01), handlePoint(obj));
+  }
+  // The handle for several objects together: out from the middle of them all, in front of
+  // the foremost of them, the front being the way the first one selected faces. It goes
+  // round with them as they turn.
+  function groupHandleOnScreen(cam, objs, lead) {
+    const cx = objs.reduce((sum, o) => sum + o.x, 0) / objs.length, cz = objs.reduce((sum, o) => sum + o.z, 0) / objs.length;
+    const fx = Math.sin(lead.rot * RAD), fz = Math.cos(lead.rot * RAD);
+    let reach = 0;
+    for (const o of objs) for (const [x, , z] of footprint(o)) reach = Math.max(reach, (x - cx) * fx + (z - cz) * fz);
+    const y = objs.reduce((sum, o) => sum + o.y, 0) / objs.length + 0.01;
+    return handleBetween(cam, [cx + fx * reach, y, cz + fz * reach], [cx + fx * (reach + HANDLE_GAP), y, cz + fz * (reach + HANDLE_GAP)]);
+  }
+  function handleBetween(cam, edge, knob) {
+    const a = toCamera(cam, edge);
+    const b = toCamera(cam, knob);
     if (a[2] <= NEAR || b[2] <= NEAR) return null;
     const from = toScreen(cam, a);
     let at = toScreen(cam, b);
@@ -295,7 +323,11 @@ window.Planner = (function () {
   // holder: the element the panorama viewer renders into. pano: the Pannellum viewer.
   // view: { haov, vaov, voffset, horizon }. ground: terrain map description or null.
   // objects: saved objects. onChange(objects): persist.
-  function attach({ holder, pano, view, ground, objects, onChange }) {
+  // What was last copied (Ctrl or ⌘ C): the objects as kept, each with how far it stood from
+  // the middle of them. It outlives the panorama it was copied in, so it can be pasted into another.
+  let clipboard = null;
+
+  function attach({ holder, pano, view, ground, objects, onChange, showOwn = true, onPlacedHidden = null, onLists = null }) {
     const state = {
       // Objects saved before terrain maps existed have no height: they sit on the flat plane.
       objects: objects.filter((o) => CATALOG[o.type]).map((o) => ({ ...o, y: Number.isFinite(o.y) ? o.y : -CAMERA_HEIGHT, k: o.k > 0 ? o.k : 1, len: o.len > 0 ? o.len : 1 })),
@@ -311,20 +343,96 @@ window.Planner = (function () {
       // ({ id, name, colour, away, rings }). Shown only while `showProposals` is set.
       proposals: { objects: [], zones: [] },
       showProposals: false,
+      showOwn: !!showOwn,   // whether the objects placed here are drawn; hidden, they cannot be picked either
       pinned: null,     // the proposal last clicked: its label stays up
     };
     function setProposals(data, visible) {
       state.proposals = {
-        objects: ((data && data.objects) || []).map((o) => ({ ...o, proposal: true, shape: boxed(o.parts) })),
-        zones: ((data && data.zones) || []).map((z) => ({ ...z, proposal: true })),
+        // In the shapes and colours of what people place (proposal-style.js).
+        objects: ((data && data.objects) || []).map((o) => { const { parts, colour, name } = ProposalStyle.object(o); return { ...o, colour, name, proposal: true, shape: boxed(parts) }; }),
+        zones: ((data && data.zones) || []).map((z) => ({ ...z, ...ProposalStyle.zone(z), proposal: true })),
       };
       state.pinned = null;
       state.showProposals = !!visible;
+      listsChanged();
     }
     function showProposals(visible) {
       state.showProposals = !!visible;
       if (!visible) state.pinned = null;
     }
+    // Show or hide the objects placed here. Hidden, none is selected and the undo buttons are put away.
+    function setShowOwn(visible) {
+      state.showOwn = !!visible;
+      if (!state.showOwn) { select(null); state.drag = null; syncToolbar(); }
+      steps.style.display = state.showOwn ? '' : 'none';
+      updateStatus();
+    }
+    // ----- for the list of proposals beside the panorama (proposal-list.js) -----
+
+    // Nothing is told while the planner is still being set up: whoever made it does not hold it yet.
+    let ready = false;
+    const listsChanged = () => { if (ready && onLists) onLists(); };
+    // What the list marks: the object selected, and the proposal whose label is up.
+    const marksNow = () => `${state.showOwn ? [state.selected, ...also].join(' ') : ''}|${state.showProposals ? state.pinned : ''}`;
+    let lastMarks = null;
+    const afar = (o) => Math.hypot(o.x, o.z);
+    // Where an area on the ground is, for turning to it and saying how far off: its nearest corner.
+    const nearestOf = (zone) => zone.rings.flat().reduce((best, q) => (!best || Math.hypot(q[0], q[2]) < Math.hypot(best[0], best[2]) ? q : best), null);
+    // Hidden one at a time from the list: 'yours:<object id>' or 'others:<proposal id>'. Only
+    // out of sight: it stays in the list, is not saved, and comes back when the panorama is opened again.
+    const hidden = new Set();
+    const isHidden = (item) => hidden.has(item.proposal ? `others:${item.of || item.id}` : `yours:${item.id}`);
+    function setHidden(kind, id, on) {
+      const key = `${kind}:${id}`;
+      if (on === hidden.has(key)) return;
+      if (on) hidden.add(key); else hidden.delete(key);
+      if (on && kind === 'yours' && isChosen(id)) { unselect(id); state.drag = null; syncToolbar(); }
+      if (on && kind === 'others' && state.pinned) { const p = proposalById(state.pinned); if (p && (p.of || p.id) === id) state.pinned = null; }
+      draw();
+      listsChanged();
+    }
+    // Yours: each object placed here. Others': each proposal drawn here, however many boxes or areas it is made of.
+    function lists() {
+      // `marked`: the one selected (yours) or whose label is up (others'), in the picture or from the list.
+      const yours = state.objects.map((o, order) => ({ id: o.id, name: titleOf(o), colour: CATALOG[o.type].color, m: afar(o), order, note: '', at: o.at, edited: !!o.at && o.at !== o.added, marked: state.showOwn && isChosen(o.id), hidden: hidden.has(`yours:${o.id}`) }));
+      const by = new Map();
+      const add = (of, more) => {
+        const item = by.get(of) || { id: of, order: by.size, count: 0, m: Infinity };
+        by.set(of, Object.assign(item, more(item)));
+      };
+      for (const o of state.proposals.objects) add(o.of || o.id, (it) => ({ name: o.name, colour: o.colour, at: o.at, count: it.count + 1, m: Math.min(it.m, afar(o)) }));
+      for (const z of state.proposals.zones) {
+        const q = nearestOf(z);
+        add(z.of || z.id, (it) => ({ name: z.name, colour: z.away ? [25, 25, 25] : z.colour, at: z.at, away: !!z.away, m: Math.min(it.m, q ? Math.hypot(q[0], q[2]) : Infinity) }));
+      }
+      const pinned = state.showProposals && state.pinned ? proposalById(state.pinned) : null;
+      const marked = pinned ? pinned.of || pinned.id : null;
+      const others = [...by.values()].map((it) => ({ ...it, marked: it.id === marked, hidden: hidden.has(`others:${it.id}`), note: ['Voted in', it.count > 1 ? `${it.count} objects` : ''].filter(Boolean).join(' · ') }));
+      return { yours, others };
+    }
+    // Turn the view to one of them and mark it: an object of yours is selected, a proposal's label is put up.
+    function focus(kind, id) {
+      setHidden(kind, id, false);   // asked for by name, it is shown
+      let at = null;
+      if (kind === 'yours') {
+        const obj = byId(id);
+        if (!obj) return;
+        closeMenu();
+        select(obj.id);
+        syncToolbar();
+        at = [obj.x, obj.y + CATALOG[obj.type].bounds.top / 2, obj.z];
+      } else {
+        const boxes = state.proposals.objects.filter((o) => (o.of || o.id) === id).sort((a, b) => afar(a) - afar(b));
+        const zone = state.proposals.zones.find((z) => (z.of || z.id) === id);
+        if (boxes.length) { state.pinned = boxes[0].id; at = [boxes[0].x, boxes[0].y, boxes[0].z]; }
+        else if (zone) { state.pinned = zone.id; at = nearestOf(zone); }
+      }
+      if (!at) return;
+      const yaw = Math.atan2(at[0], at[2]) / RAD;
+      const pitch = Math.max(minPitch, Math.min(maxPitch, Math.atan2(at[1], Math.hypot(at[0], at[2])) / RAD));
+      pano.lookAt(pitch, yaw, pano.getHfov(), 600);
+    }
+
     const proposalById = (id) => state.proposals.objects.find((o) => o.id === id) || state.proposals.zones.find((z) => z.id === id);
     const minPitch = view.voffset - view.vaov / 2;
     const maxPitch = view.voffset + view.vaov / 2;
@@ -400,6 +508,52 @@ window.Planner = (function () {
     }
     const byId = (id) => state.objects.find((o) => o.id === id);
     const selectedObject = () => byId(state.selected);
+    // ----- several selected at once -----
+    // Ctrl-click (⌘-click on a Mac) adds an object to the selection or takes it out again.
+    // One of them is the selected object as ever (state.selected); the rest are in `also`.
+    // Together they are moved, turned, resized and deleted as one; a path's joints are for
+    // one object alone.
+    const also = new Set();
+    const many = () => also.size > 0;
+    const chosen = () => [state.selected, ...also].map(byId).filter(Boolean);
+    const isChosen = (id) => id === state.selected || also.has(id);
+    // Objects grouped together (the same `group` on each) are selected together: a click on
+    // one selects them all, so they move, turn and are deleted as one until ungrouped.
+    const mates = (id) => { const o = byId(id); return o && o.group ? state.objects.filter((m) => m.group === o.group && m.id !== id && !isHidden(m)).map((m) => m.id) : []; };
+    function select(id) { state.selected = id; also.clear(); for (const m of mates(id)) also.add(m); }
+    function unselect(id) {
+      if (also.delete(id) || state.selected !== id) return;
+      const [next] = also;
+      also.delete(next);
+      state.selected = next || null;
+    }
+    function toggleChosen(id) {
+      const ids = [id, ...mates(id)];
+      if (isChosen(id)) ids.forEach(unselect);
+      else if (!byId(state.selected)) select(id);
+      else ids.forEach((m) => also.add(m));
+    }
+    // Turning them as a group: each goes round the middle of them all and turns as far itself,
+    // so they keep their arrangement. `group` is how they stood before the turn.
+    function groupNow() {
+      const all = chosen();
+      return { from: new Map(all.map((o) => [o.id, { x: o.x, z: o.z, rot: o.rot }])),
+        cx: all.reduce((sum, o) => sum + o.x, 0) / all.length, cz: all.reduce((sum, o) => sum + o.z, 0) / all.length };
+    }
+    function turnGroup(group, deg) {
+      for (const o of chosen()) {
+        const was = group.from.get(o.id);
+        if (!was) continue;
+        const r = Math.hypot(was.x - group.cx, was.z - group.cz), to = Math.atan2(was.x - group.cx, was.z - group.cz) + deg * RAD;
+        if (r > 1e-6) moveTo(o, group.cx + r * Math.sin(to), group.cz + r * Math.cos(to));   // one with no ground to go to turns where it is
+        o.rot = (((was.rot + deg) % 360) + 360) % 360;
+      }
+    }
+    // After the objects themselves changed (undo, a delete): only what is still there stays selected.
+    function prune() {
+      for (const id of [...also]) if (!byId(id)) also.delete(id);
+      if (!byId(state.selected)) { const [next] = also; also.delete(next); state.selected = next || null; }
+    }
     const local = (e) => {
       const r = holder.getBoundingClientRect();
       return [e.clientX - r.left, e.clientY - r.top];
@@ -408,7 +562,22 @@ window.Planner = (function () {
     // Saves are batched so a drag or a run of rotate clicks is one request, and one step
     // of the history below.
     let saveTimer = null;
-    const stored = () => JSON.stringify(state.objects.map(({ id, type, x, y, z, rot, k, len }) => ({ id, type, x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3), rot: +rot.toFixed(1), k: +k.toFixed(4), len: +len.toFixed(4) })));
+    // An object as it is kept, without its times: what makes it this object, here, this size.
+    const kept = ({ id, type, x, y, z, rot, k, len, curve, joints, group }) => ({ id, type, x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3), rot: +rot.toFixed(1), k: +k.toFixed(4), len: +len.toFixed(4), ...(curve ? { curve } : {}), ...(joints ? { joints } : {}), ...(group ? { group } : {}) });
+    // `added` and `at` are when it was placed and when it was last changed (milliseconds); objects placed before times were kept have neither.
+    const stored = () => JSON.stringify(state.objects.map((o) => ({ ...kept(o), ...(o.added ? { added: o.added } : {}), ...(o.at ? { at: o.at } : {}) })));
+    // What each object looked like when last saved, to tell which ones a change touched.
+    const known = new Map();
+    const learn = () => { known.clear(); state.objects.forEach((o) => known.set(o.id, JSON.stringify(kept(o)))); };
+    learn();
+    const stamp = () => {
+      const now = Date.now();
+      for (const o of state.objects) {
+        const as = JSON.stringify(kept(o));
+        if (!known.has(o.id)) o.added = o.at = now;
+        else if (known.get(o.id) !== as) o.at = now;
+      }
+    };
     // Undo and redo for what is placed in this panorama, separate from the map's: each
     // step is the whole set of objects as it was saved. It lasts while the panorama is open.
     const HISTORY_STEPS = 50;
@@ -434,6 +603,8 @@ window.Planner = (function () {
       if (saveTimer === null) return;
       clearTimeout(saveTimer);
       saveTimer = null;
+      if (!quiet) stamp();   // the page's own adjustments (a better terrain map) are not edits
+      learn();
       const here = stored();
       const step = !quiet;
       quiet = false;
@@ -446,6 +617,7 @@ window.Planner = (function () {
       saved = here;
       onChange(JSON.parse(here));
       showSteps();
+      listsChanged();
     };
     // Go one step back (from `before`) or forward again (from `after`).
     function travel(from, to) {
@@ -454,13 +626,15 @@ window.Planner = (function () {
       to.push(saved);
       saved = from.pop();
       state.objects = JSON.parse(saved).filter((o) => CATALOG[o.type]);
+      learn();
       state.drag = state.press = null;
-      if (!byId(state.selected)) state.selected = null;
+      prune();
       closeMenu();
       syncToolbar();
       onChange(JSON.parse(saved));
       updateStatus();
       showSteps();
+      listsChanged();
     }
     undoButton.onclick = () => travel(before, after);
     redoButton.onclick = () => travel(after, before);
@@ -472,8 +646,9 @@ window.Planner = (function () {
     function updateStatus() {
       const n = state.objects.length;
       const where = ground && ground.replaceable ? 'the ground, including where a tree, bush or bench stands,' : 'the ground';
-      statusText.textContent = n
-        ? `${n} ${n === 1 ? 'object' : 'objects'} placed. Click ${where} to add another, or click an object to move it.`
+      statusText.textContent = n && !state.showOwn
+        ? `Your ${n === 1 ? 'object is' : `${n} objects are`} hidden. Click ${where} to place another, which shows ${n === 1 ? 'it' : 'them'} again.`
+        : n ? `${n} ${n === 1 ? 'object' : 'objects'} placed. Click ${where} to add another, or click an object to move it.`
         : `Click ${where} to place an object.`;
       if (view.horizon === 'estimate') statusText.textContent += ' The horizon here is estimated, so sizes are approximate.';
     }
@@ -482,26 +657,33 @@ window.Planner = (function () {
 
     function openMenu(point, sx, sy) {
       state.menu = point;
-      state.selected = null;
-      menu.replaceChildren(el('h3', { textContent: 'Place here' }), ...CATEGORIES.map((cat) => el('div', { className: 'place-group' },
-        el('h4', { textContent: cat.name }),
-        ...cat.items.map((item) => {
-          const b = CATALOG[item.type].bounds;
-          const swatch = el('i');
-          swatch.style.background = `rgb(${cat.color})`;
-          const button = el('button', { type: 'button' }, swatch, el('span', { textContent: item.name }),
-            el('small', { textContent: `${metres(b.x1 - b.x0)} × ${metres(b.z1 - b.z0)} m` }));
-          button.setAttribute('role', 'menuitem');
-          button.onclick = () => addObject(item.type, point);
-          return button;
-        }))));
+      select(null);
+      const MENU_GAP = 36;   // pixels between the clicked spot and the menu's near side
+      const filled = PlaceMenu.fill(menu, {
+        pick: (type) => addObject(type, point),
+        size: (type) => { const b = CATALOG[type].bounds; return `${metres(+(b.x1 - b.x0).toFixed(1))} × ${metres(+(b.z1 - b.z0).toFixed(1))} m`; },
+        close: () => { closeMenu(); draw(); },
+        resized: () => seat(),
+      });
+      // With something copied, the menu offers to paste it here.
+      if (clipboard && clipboard.length) {
+        const what = clipboard.length === 1 ? (CATALOG[clipboard[0].type] || {}).name || 'object' : `${clipboard.length} objects`;
+        const b = el('button', { type: 'button', className: 'place-paste', textContent: `Paste ${what} here` });
+        b.onclick = () => paste(point);
+        menu.querySelector('h3').after(b);
+      }
       menu.hidden = false;
       // Keep the menu inside the viewer, beside the clicked spot.
-      const w = menu.offsetWidth, h = menu.offsetHeight;
-      const left = sx + 16 + w > holder.clientWidth ? sx - 16 - w : sx + 16;
-      menu.style.left = `${Math.max(8, left)}px`;
-      menu.style.top = `${Math.max(8, Math.min(sy - 40, holder.clientHeight - h - 8))}px`;
-      menu.querySelector('button').focus();
+      // It is seated again whenever its list grows or shrinks (a section opened, a search typed),
+      // so that it moves up rather than run off the bottom; taller than the view, it scrolls.
+      function seat() {
+        const w = menu.offsetWidth, h = menu.offsetHeight;
+        const left = sx + MENU_GAP + w > holder.clientWidth ? sx - MENU_GAP - w : sx + MENU_GAP;
+        menu.style.left = `${Math.max(8, left)}px`;
+        menu.style.top = `${Math.max(8, Math.min(sy - 40, holder.clientHeight - h - 8))}px`;
+      }
+      seat();
+      filled.focus();
       syncToolbar();
     }
     function closeMenu() {
@@ -509,16 +691,6 @@ window.Planner = (function () {
       state.menu = null;
       menu.hidden = true;
     }
-    menu.addEventListener('keydown', (e) => {
-      const buttons = [...menu.querySelectorAll('button')];
-      const i = buttons.indexOf(document.activeElement);
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        e.stopPropagation();
-        buttons[(i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length].focus();
-      }
-    });
-
     function addObject(type, point) {
       // Face the viewer: the object's front points back toward the camera.
       const rot = (Math.atan2(point.x, point.z) / RAD + 180) % 360;
@@ -532,8 +704,9 @@ window.Planner = (function () {
       }
       const obj = { id: Math.random().toString(36).slice(2, 10), type, x: point.x * k, y: point.y * k, z: point.z * k, rot, k, len: 1 };
       state.objects.push(obj);
+      if (!state.showOwn) { setShowOwn(true); if (onPlacedHidden) onPlacedHidden(); }   // a thing just placed is not left invisible
       closeMenu();
-      state.selected = obj.id;
+      select(obj.id);
       changed();
       syncToolbar();
     }
@@ -550,10 +723,53 @@ window.Planner = (function () {
     // The object's own colour, lightened a little so it reads on the dark bar.
     const titleColor = (obj) => `rgb(${CATALOG[obj.type].color.map((c) => Math.round(c + (255 - c) * 0.3)).join(', ')})`;
 
+    // The bar for several objects at once: what can be done to them all together.
+    function groupTools() {
+      const all = chosen();
+      const turn = (deg, label, text) => {
+        const b = el('button', { type: 'button', className: 'turn', title: label }, el('span', { textContent: text }), el('small', { textContent: `${Math.abs(deg)}°` }));
+        b.setAttribute('aria-label', label);
+        b.onclick = () => { turnGroup(groupNow(), deg); changed(); };
+        return b;
+      };
+      // Each grows or shrinks from the size it has, as its own slider would make it.
+      const size = el('input', { type: 'range', min: -2, max: 2, step: 0.05, value: 0, title: 'Make them all look smaller or larger' });
+      size.setAttribute('aria-label', 'Size of them all, from smaller to larger');
+      let last = 0;
+      size.oninput = () => {
+        const f = 2 ** -(Number(size.value) - last);
+        last = Number(size.value);
+        for (const o of chosen()) {
+          const k = Math.max(0.25, Math.min(4, o.k * f)), g = k / o.k;
+          o.x *= g; o.y *= g; o.z *= g; o.k = k;
+        }
+        changed();
+      };
+      size.onpointerup = () => size.blur();
+      const sizer = el('label', { className: 'sizer' });
+      sizer.append(el('small', { textContent: 'Smaller' }), size, el('small', { textContent: 'Larger' }));
+      const remove = el('button', { type: 'button', className: 'danger', textContent: `Delete ${all.length}` });
+      remove.onclick = () => removeSelected();
+      // One group already, all of it: nothing more to group. Any of them grouped: they can be set loose.
+      const clip = el('button', { type: 'button', textContent: 'Copy', title: 'Copy these, to paste here or in another panorama (Ctrl or ⌘ C, then V)' });
+      clip.onclick = () => copySelected();
+      const one = all[0].group && all.every((o) => o.group === all[0].group) && state.objects.filter((o) => o.group === all[0].group).length === all.length;
+      const group = el('button', { type: 'button', textContent: 'Group', title: 'Keep these together: a click on one selects them all' });
+      group.onclick = () => { const name = Math.random().toString(36).slice(2, 10); for (const o of chosen()) o.group = name; changed(); syncToolbar(); };
+      const ungroup = el('button', { type: 'button', textContent: 'Ungroup', title: 'Set these loose again, each selected on its own' });
+      ungroup.onclick = () => { for (const o of chosen()) delete o.group; changed(); syncToolbar(); };
+      const done = el('button', { type: 'button', textContent: 'Done' });
+      done.onclick = () => { select(null); syncToolbar(); };
+      return [el('strong', { textContent: one ? `Group of ${all.length}` : `${all.length} objects selected` }), sizer,
+        turn(-15, 'Rotate them left 15 degrees, as a group', '⟲'), turn(15, 'Rotate them right 15 degrees, as a group', '⟳'),
+        ...(one ? [] : [group]), ...(all.some((o) => o.group) ? [ungroup] : []), clip, remove, done];
+    }
+
     function syncToolbar() {
       const obj = selectedObject();
       toolbar.hidden = !obj;
       if (!obj) return;
+      if (many()) { toolbar.style.borderColor = 'rgba(255, 255, 255, 0.6)'; toolbar.replaceChildren(...groupTools()); return; }
       toolbar.style.borderColor = titleColor(obj);
       const turn = (deg, label, text) => {
         const b = el('button', { type: 'button', className: 'turn', title: label }, el('span', { textContent: text }), el('small', { textContent: `${Math.abs(deg)}°` }));
@@ -598,31 +814,124 @@ window.Planner = (function () {
       const remove = el('button', { type: 'button', className: 'danger', textContent: 'Delete' });
       remove.onclick = () => removeSelected();
       const done = el('button', { type: 'button', textContent: 'Done' });
-      done.onclick = () => { state.selected = null; syncToolbar(); };
+      done.onclick = () => { select(null); syncToolbar(); };
+      // A curved path can be put straight again in one go.
+      const straighten = el('button', { type: 'button', textContent: 'Straighten', title: 'Take the curves out of this path' });
+      straighten.onclick = () => { delete obj.curve; delete obj.joints; changed(); syncToolbar(); };
+      const copy = el('button', { type: 'button', textContent: 'Duplicate', title: 'Place another one like this beside it (Ctrl or ⌘ D)' });
+      copy.onclick = () => duplicateSelected();
+      const clip = el('button', { type: 'button', textContent: 'Copy', title: 'Copy this, to paste here or in another panorama (Ctrl or ⌘ C, then V)' });
+      clip.onclick = () => copySelected();
+      // A path is lined up with a street or a kerb, which takes finer turns than a bench does.
+      const step = CATALOG[obj.type].path ? 5 : 15;
       toolbar.replaceChildren(
         Object.assign(el('strong', { textContent: titleOf(obj) }), { style: `color: ${titleColor(obj)}` }),
         sizer, longer,
-        turn(-15, 'Rotate left 15 degrees', '⟲'), turn(15, 'Rotate right 15 degrees', '⟳'), remove, done);
+        turn(-step, `Rotate left ${step} degrees`, '⟲'), turn(step, `Rotate right ${step} degrees`, '⟳'), ...(obj.curve || obj.joints ? [straighten] : []), copy, clip, remove, done);
     }
     function lengthLabel(obj) {
       const m = lengthOf(obj);
       return `apx. ${m < 10 ? m.toFixed(1) : Math.round(m)} m long`;
     }
+    // Another like the selected one, beside it (to its right or left, clear of the others),
+    // standing on the ground there; none where there is no room. The copy is selected, ready to be dragged into place.
+    function duplicateSelected() {
+      const from = selectedObject();
+      if (!from) return;
+      const obj = { ...JSON.parse(JSON.stringify(kept(from))), id: Math.random().toString(36).slice(2, 10) };
+      delete obj.group;   // a copy stands on its own
+      const b = straightShapeOf(from).bounds, step = b.x1 - b.x0 + 0.3;
+      const c = Math.cos(from.rot * RAD), s = Math.sin(from.rot * RAD);
+      // The nearest free place: one, two or three widths to either side, not where another object stands.
+      const taken = (x, z) => state.objects.some((o) => Math.hypot(o.x - x, o.z - z) < step / 2);
+      const found = [1, -1, 2, -2, 3, -3].some((n) => {
+        const x = from.x + n * step * c, z = from.z - n * step * s;
+        return !taken(x, z) && moveTo(obj, x, z);
+      });
+      // No copy is made where it could only lie on top of another, out of sight.
+      if (!found) { statusText.textContent = 'There is no free ground beside this to put a copy on. Move it, or place one from the menu.'; return; }
+      state.objects.push(obj);
+      select(obj.id);
+      changed();
+      syncToolbar();
+    }
+    // ----- copy and paste -----
+    function copySelected() {
+      const all = chosen();
+      if (!all.length) return;
+      const cx = all.reduce((sum, o) => sum + o.x, 0) / all.length, cz = all.reduce((sum, o) => sum + o.z, 0) / all.length;
+      clipboard = all.map((o) => ({ ...JSON.parse(JSON.stringify(kept(o))), dx: o.x - cx, dz: o.z - cz }));
+      statusText.textContent = `Copied ${all.length === 1 ? titleOf(all[0]) : `${all.length} objects`}. Point at the ground and press Ctrl or ⌘ V, or click the ground and choose Paste.`;
+    }
+    // The copies go down round a spot on the ground (the one pointed at, or `point` from the
+    // place menu), arranged as the originals were, each on the ground where it lands. Those
+    // that were grouped are a new group of their own. The copies are left selected.
+    function paste(point = null) {
+      if (!clipboard || !clipboard.length) return;
+      const spot = point || (state.hover && state.hover.kind === 'ground' ? state.hover : null);
+      if (!spot) { statusText.textContent = 'Point at the ground where the copy should go, then paste. Or click the ground and choose Paste.'; return; }
+      const groups = new Map();
+      const made = [];
+      for (const { dx, dz, ...from } of clipboard) {
+        if (!CATALOG[from.type]) continue;
+        const obj = { ...JSON.parse(JSON.stringify(from)), id: Math.random().toString(36).slice(2, 10), y: spot.y * from.k };
+        if (obj.group) { if (!groups.has(obj.group)) groups.set(obj.group, Math.random().toString(36).slice(2, 10)); obj.group = groups.get(obj.group); }
+        if (moveTo(obj, spot.x * from.k + dx, spot.z * from.k + dz)) made.push(obj);
+      }
+      if (!made.length) { statusText.textContent = 'There is no ground there to paste onto.'; return; }
+      closeMenu();
+      state.objects.push(...made);
+      if (!state.showOwn) { setShowOwn(true); if (onPlacedHidden) onPlacedHidden(); }
+      select(made[0].id);
+      made.slice(1).forEach((o) => also.add(o.id));
+      changed();
+      syncToolbar();
+      if (made.length < clipboard.length) statusText.textContent = `Pasted ${made.length} of ${clipboard.length}: the rest had no ground to stand on there.`;
+    }
+
     function removeSelected() {
-      state.objects = state.objects.filter((o) => o.id !== state.selected);
-      state.selected = null;
+      state.objects = state.objects.filter((o) => !isChosen(o.id));
+      select(null);
       changed();
       syncToolbar();
     }
 
     // ----- pointer -----
 
-    // What is under a screen point: the rotate handle, an object, or the ground.
+    // A selected path has a handle at each of the spots its curve is set by (path-curve.js):
+    // where they are on screen, null for one behind the camera; none for what cannot curve.
+    const BEND_HANDLE = 5;   // pixels, its radius
+    function bendHandles(cam, obj) {
+      if (!PathCurve.can(CATALOG[obj.type])) return [];
+      return PathCurve.handles(straightShapeOf(obj).bounds, obj.joints).map(([lx, lz]) => {
+        const c = toCamera(cam, place(obj, ...bent(obj, lx, lz), 0.05));
+        return c[2] > NEAR ? toScreen(cam, c) : null;
+      });
+    }
+
+    // The pointer over a curve handle: a two-way arrow square to the path as it lies on
+    // screen there, which is square to the line from the handle before to the handle after
+    // (at an end, from the end to the one next to it). One of the four the browser has.
+    function bendCursor(cam, obj, i) {
+      const all = bendHandles(cam, obj);
+      const p = all[Math.max(0, i - 1)], q = all[Math.min(all.length - 1, i + 1)];
+      if (!p || !q || Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.5) return 'bend-ew';
+      const turn = ((Math.atan2(q[1] - p[1], q[0] - p[0]) / RAD + 90) % 180 + 180) % 180;   // square to that line: 0 = level, 90 = up and down
+      return turn < 22.5 || turn >= 157.5 ? 'bend-ew' : turn < 67.5 ? 'bend-nwse' : turn < 112.5 ? 'bend-ns' : 'bend-nesw';
+    }
+
+    // What is under a screen point: the rotate handle, a path's curve handle, an object, or the ground.
     function pick(cam, sx, sy) {
       const sel = selectedObject();
       if (sel) {
-        const h = handleOnScreen(cam, sel);
+        const h = many() ? groupHandleOnScreen(cam, chosen(), sel) : handleOnScreen(cam, sel);
         if (h && Math.hypot(h.at[0] - sx, h.at[1] - sy) <= h.radius + 5) return { kind: 'handle' };
+      }
+      if (sel && !many()) {
+        // The nearest handle within reach: far along a path they stand close together on screen.
+        let i = -1, near = BEND_HANDLE + 5;
+        bendHandles(cam, sel).forEach((p, k) => { const d = p ? Math.hypot(p[0] - sx, p[1] - sy) : Infinity; if (d <= near) { near = d; i = k; } });
+        if (i >= 0) return { kind: 'bend', i };
       }
       for (const shape of state.shapes) {
         if (shape.polygons.some((poly) => inPolygon(poly, sx, sy))) return { kind: shape.proposal ? 'proposal' : 'object', id: shape.id };
@@ -637,19 +946,33 @@ window.Planner = (function () {
     const inUi = (e) => menu.contains(e.target) || toolbar.contains(e.target) || statusClose.contains(e.target) || steps.contains(e.target)
       || !!(e.target.closest && e.target.closest('.compass, .ways-chips'));
 
+    // The direction (degrees) from a group's middle to where the pointer is, on the level the object stands at.
+    function bearingFrom(group, cam, sx, sy, obj) {
+      const d = rayAt(cam, sx, sy);
+      const t = Math.abs(d[1]) > 1e-4 ? obj.y / d[1] : -1;
+      return t > 0 ? Math.atan2(d[0] * t - group.cx, d[2] * t - group.cz) / RAD : null;
+    }
+
     function onDown(e) {
       if (inUi(e) || e.button !== 0) return;
       const [sx, sy] = local(e);
       const cam = camera();
       const hit = pick(cam, sx, sy);
-      state.press = { sx, sy, hit, moved: false };
+      const adding = e.metaKey || e.ctrlKey;   // adding to the selection, or taking out of it: no drag starts
+      state.press = { sx, sy, hit, moved: false, adding };
       const sel = selectedObject();
       if (hit && hit.kind === 'handle') {
-        state.drag = { kind: 'rotate' };
-      } else if (hit && hit.kind === 'object' && sel && hit.id === sel.id) {
+        // Several selected: they turn together about their middle, by the angle the pointer goes round it.
+        const group = many() ? groupNow() : null;
+        if (group) group.a0 = bearingFrom(group, cam, sx, sy, sel);
+        state.drag = { kind: 'rotate', group: group && group.a0 !== null ? group : null };
+      } else if (hit && hit.kind === 'bend') {
+        state.drag = { kind: 'bend', i: hit.i, from: sel.curve ? [...sel.curve] : null };   // the curve as the drag found it
+      } else if (hit && hit.kind === 'object' && isChosen(hit.id) && !adding) {
         // Keep the grabbed spot under the pointer rather than snapping to the centre.
-        const base = screenOfPoint(cam, sel) || [sx, sy];
-        state.drag = { kind: 'move', dx: base[0] - sx, dy: base[1] - sy };
+        const base = screenOfPoint(cam, byId(hit.id)) || [sx, sy];
+        // The one grabbed follows the pointer; any others selected keep their places beside it (`from`: where each began).
+        state.drag = { kind: 'move', id: hit.id, dx: base[0] - sx, dy: base[1] - sy, from: new Map(chosen().map((o) => [o.id, { x: o.x, z: o.z }])) };
       }
       if (state.drag) {
         stop(e);          // keep the panorama from panning while an object is dragged
@@ -668,9 +991,30 @@ window.Planner = (function () {
           // The object follows the terrain under the pointer; over anything that is not
           // ground it stays where it last was.
           const g = surfaceAt(cam, sx + state.drag.dx, sy + state.drag.dy);
+          const held = byId(state.drag.id) || sel;
           if (g) {
-            sel.x = g.x * sel.k; sel.y = g.y * sel.k; sel.z = g.z * sel.k;
+            held.x = g.x * held.k; held.y = g.y * held.k; held.z = g.z * held.k;
+            // The rest go as far and the same way along the ground; one with no ground to go to waits where it is.
+            const was = state.drag.from.get(held.id);
+            for (const o of chosen()) {
+              const began = state.drag.from.get(o.id);
+              if (o !== held && began && was) moveTo(o, began.x + held.x - was.x, began.z + held.z - was.z);
+            }
           }
+        } else if (state.drag.kind === 'bend') {
+          // The handle follows the pointer sideways: the path's middle line is pushed to where
+          // the pointer is on the ground, measured across the path.
+          const g = surfaceAt(cam, sx, sy);
+          if (g) {
+            const s = Math.sin(sel.rot * RAD), c = Math.cos(sel.rot * RAD);
+            const across = (g.x * sel.k - sel.x) * c - (g.z * sel.k - sel.z) * s;
+            const b = straightShapeOf(sel).bounds;
+            const next = PathCurve.moved(state.drag.from, state.drag.i, across, b.z1 - b.z0, sel.joints);
+            if (next) sel.curve = next; else delete sel.curve;
+          }
+        } else if (state.drag.group) {
+          const a = bearingFrom(state.drag.group, cam, sx, sy, sel);
+          if (a !== null) turnGroup(state.drag.group, a - state.drag.group.a0);
         } else {
           // Turn to face the pointer, measured on the level plane the object stands on.
           const d = rayAt(cam, sx, sy);
@@ -683,6 +1027,38 @@ window.Planner = (function () {
       state.hover = inUi(e) || (state.press && state.press.moved) ? null : pick(cam, sx, sy);
     }
 
+    // Two clicks on the same spot, one straight after the other.
+    let lastClick = null;
+    function twice(press) {
+      const now = performance.now(), was = lastClick;
+      lastClick = { at: now, sx: press.sx, sy: press.sy };
+      if (!was || now - was.at > 450 || Math.hypot(press.sx - was.sx, press.sy - was.sy) > 6) return false;
+      lastClick = null;
+      return true;
+    }
+    // A double click on the selected path: on a joint, that joint is taken away (not an end);
+    // elsewhere on the path, one is added there, on the line as it is (path-curve.js).
+    function jointAt(press) {
+      const sel = selectedObject(), hit = press.hit;
+      if (!sel || !hit || !PathCurve.can(CATALOG[sel.type])) return;
+      const b = straightShapeOf(sel).bounds, long = b.z1 - b.z0;
+      let next = null;
+      if (hit.kind === 'bend') next = PathCurve.removed(sel.curve, sel.joints, long, hit.i);
+      else if (hit.kind === 'object') {
+        const g = surfaceAt(camera(), press.sx, press.sy);
+        if (!g) return;
+        const s = Math.sin(sel.rot * RAD), c = Math.cos(sel.rot * RAD);
+        const along = (g.x * sel.k - sel.x) * s + (g.z * sel.k - sel.z) * c;
+        next = PathCurve.added(sel.curve, sel.joints, long, (along - b.z0) / long);
+      }
+      if (!next) return;
+      sel.joints = next.joints;
+      if (next.curve) sel.curve = next.curve; else delete sel.curve;
+      state.hover = null;
+      changed();
+      syncToolbar();
+    }
+
     function onUp(e) {
       const press = state.press;
       state.press = null;
@@ -690,7 +1066,9 @@ window.Planner = (function () {
         stop(e);
         const wasClick = press && !press.moved;
         state.drag = null;
-        if (!wasClick) changed();
+        if (!wasClick) { changed(); syncToolbar(); }   // a path just curved gains its Straighten button
+        else if (many()) { if (press.hit && press.hit.kind === 'object') { select(press.hit.id); syncToolbar(); } }   // a plain click on one of several: that one alone, with its group
+        else if (twice(press)) jointAt(press);
         return;
       }
       if (!press || press.moved || inUi(e)) return;
@@ -698,17 +1076,20 @@ window.Planner = (function () {
       const hit = press.hit;
       if (state.menu) {
         closeMenu();
+      } else if (press.adding && hit && hit.kind === 'object') {
+        state.pinned = null;
+        toggleChosen(hit.id);
       } else if (hit && hit.kind === 'proposal') {
         // A proposal cannot be moved or changed: a click only keeps its label up.
-        state.selected = null;
+        select(null);
         state.pinned = state.pinned === hit.id ? null : hit.id;
       } else if (state.pinned) {
         state.pinned = null;
-        if (hit && hit.kind === 'object') state.selected = hit.id;
+        if (hit && hit.kind === 'object') select(hit.id);
       } else if (hit && hit.kind === 'object') {
-        state.selected = hit.id;
+        select(hit.id);
       } else if (state.selected) {
-        state.selected = null;
+        select(null);
       } else if (hit && hit.kind === 'ground') {
         openMenu({ x: hit.x, y: hit.y, z: hit.z }, press.sx, press.sy);
         return;
@@ -719,6 +1100,37 @@ window.Planner = (function () {
     // Arrow keys: [away from the camera, to the right as seen from the camera].
     const ARROWS = { ArrowUp: [1, 0], ArrowDown: [-1, 0], ArrowRight: [0, 1], ArrowLeft: [0, -1] };
 
+    // Put an object at a spot (x, z as seen from above), standing on the ground there. False,
+    // and nothing moved, where that is not ground or is too far off.
+    function moveTo(obj, x, z) {
+      if (!state.terrain) {
+        if (Math.hypot(x, z) > MAX_DISTANCE) return false;
+        obj.x = x; obj.z = z;
+        return true;
+      }
+      // The ground that far off in that direction: looking that way, from straight down up
+      // toward the horizon, the first place the terrain map's ground is as far out as the spot.
+      // (Looking instead at the spot as if the ground were level put things in the air beyond
+      // a slope, and on whatever lay behind: each copy of a copy climbed further off.)
+      const want = Math.hypot(x, z), ux = x / want, uz = z / want;
+      const out = (pitch) => {
+        const c = Math.cos(pitch * RAD), d = [ux * c, Math.sin(pitch * RAD), uz * c];
+        const t = terrainDistance(state.terrain, d);
+        return t === null ? null : { far: c * t * obj.k, y: d[1] * t * obj.k };
+      };
+      let last = null;
+      for (let pitch = -89; pitch <= 30; pitch += 0.25) {
+        const now = out(pitch);
+        if (now && last && last.far <= want && now.far >= want) {
+          const f = now.far > last.far ? (want - last.far) / (now.far - last.far) : 0;
+          obj.x = x; obj.z = z; obj.y = last.y + f * (now.y - last.y);
+          return true;
+        }
+        last = now;
+      }
+      return false;
+    }
+
     // Move an object one step along the ground: 3% of its distance, at least 10 cm.
     // It follows the terrain, and stays put where the next step is not ground.
     function nudge(obj, away, across, times) {
@@ -726,33 +1138,48 @@ window.Planner = (function () {
       if (flat < 1e-6) return;
       const step = Math.max(0.1, 0.03 * flat) * times;
       const ux = obj.x / flat, uz = obj.z / flat;
-      const x = obj.x + step * (away * ux + across * uz), z = obj.z + step * (away * uz - across * ux);
-      if (!state.terrain) {
-        if (Math.hypot(x, z) > MAX_DISTANCE) return;
-        obj.x = x; obj.z = z;
-      } else {
-        // Look toward the new spot and take the ground the terrain map has there.
-        const len = Math.hypot(x, obj.y, z);
-        const d = [x / len, obj.y / len, z / len];
-        const t = terrainDistance(state.terrain, d);
-        if (t === null) return;
-        obj.x = d[0] * t * obj.k; obj.y = d[1] * t * obj.k; obj.z = d[2] * t * obj.k;
-      }
+      const was = { x: obj.x, z: obj.z };
+      if (!moveTo(obj, obj.x + step * (away * ux + across * uz), obj.z + step * (away * uz - across * ux))) return;
+      // Any others selected with it take the same step.
+      for (const o of chosen()) if (o !== obj) moveTo(o, o.x + obj.x - was.x, o.z + obj.z - was.z);
       changed();
     }
 
     function onKey(e) {
       if (!holder.offsetParent) return;   // hidden behind the Flat view: keys are not for the planner
+      // Typing in a box (a search, a name) is not a command to the objects: Backspace there must not delete one.
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const key = e.key.toLowerCase();
       if ((key === 'z' || key === 'y') && (e.metaKey || e.ctrlKey) && !e.altKey && !(e.target instanceof HTMLInputElement)) {
         // Undo and redo here are for the placed objects, not for the map behind.
         e.preventDefault();
         e.stopPropagation();
         if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) travel(after, before); else travel(before, after);
+      } else if (key === 'd' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && state.selected && !many() && !state.menu) {
+        e.preventDefault();      // not the browser's bookmark
+        e.stopPropagation();
+        if (!e.repeat) duplicateSelected();   // one copy a press: a key held down does not pour them out
+      } else if (key === 'c' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && state.selected && !state.menu && !String(window.getSelection()).trim()) {
+        e.preventDefault();
+        e.stopPropagation();
+        copySelected();
+      } else if (key === 'v' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && clipboard) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) paste(state.menu || null);
+      } else if (key === 'a' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && state.showOwn && !state.menu && state.objects.some((o) => !isHidden(o))) {
+        // All of yours that are showing.
+        e.preventDefault();
+        e.stopPropagation();
+        const [first, ...rest] = state.objects.filter((o) => !isHidden(o)).map((o) => o.id);
+        select(first);
+        rest.forEach((id) => also.add(id));
+        state.pinned = null;
+        syncToolbar();
       } else if (e.key === 'Escape' && (state.menu || state.selected)) {
         e.stopPropagation();     // close the menu or deselect before the viewer itself closes
         closeMenu();
-        state.selected = null;
+        select(null);
         syncToolbar();
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && state.selected && !state.menu) {
         e.preventDefault();
@@ -794,36 +1221,76 @@ window.Planner = (function () {
       return projectPolygon(cam, pts);
     }
 
+    const aside = document.createElement('canvas');   // where a selection outline is drawn before the parts in front are cut out of it
     function drawObject(cam, obj, emphasis) {
       const colour = colourOf(obj);
-      const polygons = [];
+      const polygons = [], risen = [];
       const base = projectPolygon(cam, footprint(obj));
       if (base) {
         path(base);
         ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
         ctx.fill();
       }
+      // A curved path is made of slices. Selected, it shows them; otherwise it is drawn as
+      // one piece: no walls between slices, and lines only along the path's own edges.
+      const whole = emphasis !== 'selected';
       for (const face of facesOf(obj)) {
+        if (whole && face.inner) continue;
         const poly = projectPolygon(cam, face.points);
         if (!poly) continue;
         polygons.push(poly);
+        if (face.rises) risen.push(poly);
         path(poly);
         const [r, g, b] = colour.map((c) => Math.min(255, Math.round(c * face.shade)));
         ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.82)`;
         ctx.fill();
         ctx.lineWidth = 1;
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        if (!whole || !face.outer) { ctx.stroke(); continue; }
+        // Only the listed sides, and only when no corner was clipped away at the camera (the sides then no longer match).
+        if (poly.length !== face.points.length) continue;
+        ctx.beginPath();
+        for (const k of face.outer) { ctx.moveTo(poly[k][0], poly[k][1]); ctx.lineTo(poly[(k + 1) % poly.length][0], poly[(k + 1) % poly.length][1]); }
         ctx.stroke();
       }
       if (emphasis) {
         const outline = projectPolygon(cam, footprint(obj, 0.15));
         if (outline) {
-          path(outline);
-          ctx.setLineDash(emphasis === 'selected' ? [] : [6, 5]);
-          ctx.lineWidth = 2.5;
-          ctx.strokeStyle = '#fff';
-          ctx.stroke();
-          ctx.setLineDash([]);
+          // Where the object's own upright parts stand in front of the outline it is drawn
+          // faint, as seen through them. The full-strength line is drawn aside, the upright
+          // parts are cut out of it, and what is left is laid over the faint one.
+          const stroke = (g, alpha) => {
+            g.beginPath();
+            outline.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+            g.closePath();
+            g.setLineDash(emphasis === 'selected' ? [] : [6, 5]);
+            g.lineWidth = 2.5;
+            g.strokeStyle = `rgba(255, 255, 255, ${alpha})`;
+            g.stroke();
+            g.setLineDash([]);
+          };
+          if (!risen.length) stroke(ctx, 1);
+          else {
+            stroke(ctx, 0.3);
+            if (aside.width !== canvas.width || aside.height !== canvas.height) { aside.width = canvas.width; aside.height = canvas.height; }
+            const g = aside.getContext('2d');
+            g.setTransform(1, 0, 0, 1, 0, 0);
+            g.clearRect(0, 0, aside.width, aside.height);
+            g.setTransform(ctx.getTransform());
+            g.globalCompositeOperation = 'source-over';
+            stroke(g, 1);
+            g.globalCompositeOperation = 'destination-out';
+            for (const poly of risen) {
+              g.beginPath();
+              poly.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+              g.closePath();
+              g.fill();
+            }
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.drawImage(aside, 0, 0);
+            ctx.restore();
+          }
         }
       }
       return polygons;
@@ -839,7 +1306,7 @@ window.Planner = (function () {
         ctx.closePath();
       }
       const [r, g, b] = zone.away ? [25, 25, 25] : zone.colour;
-      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${zone.away ? 0.5 : 0.6})`;
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${zone.away ? 0.5 : 0.82})`;   // as solid as a placed slab
       ctx.fill('evenodd');
       ctx.setLineDash(zone.away ? [7, 5] : []);
       ctx.lineWidth = emphasis ? 2.5 : 1;
@@ -923,7 +1390,7 @@ window.Planner = (function () {
       ctx.fillText(title, x, y - 12);
     }
     function drawProposalLabel(cam, item, shapes) {
-      const title = `${item.away ? `${item.name} (voted away)` : item.name} · ${FROM_VOTES}`;
+      const title = `${item.name} · ${FROM_VOTES}`;
       if (item.rings) {
         const shape = shapes.find((sh) => sh.id === item.id);
         const at = shape && zoneLabelAt(shape.polygons, title);
@@ -955,6 +1422,21 @@ window.Planner = (function () {
     }
 
     let frame = null;
+    // Each placed object lies on the slope of the ground under it (slope.js). The slope is
+    // found again only when the object has moved, turned or changed size, or the terrain map
+    // has arrived; it is worked out from the map, so it is not saved with the object.
+    function settle() {
+      for (const obj of state.objects) {
+        const b = shapeOf(obj).bounds;
+        // A curved path made longer or shorter keeps its line, with a handle every two metres or so.
+        if (obj.curve) { const fit = PathCurve.fitted(obj.curve, b.z1 - b.z0, obj.joints); if (fit) obj.curve = fit; else delete obj.curve; }
+        const as = `${state.terrain ? 1 : 0} ${obj.x} ${obj.z} ${obj.rot} ${obj.k} ${b.x0} ${b.x1} ${b.z0} ${b.z1}`;
+        if (obj.sloped === as) continue;
+        obj.sloped = as;
+        obj.slope = state.terrain ? Slope.fit((d) => terrainDistance(state.terrain, d), obj, b) : null;
+      }
+    }
+
     function draw() {
       frame = requestAnimationFrame(draw);
       if (!holder.offsetParent) return;   // hidden behind the Flat view: nothing to draw
@@ -966,9 +1448,12 @@ window.Planner = (function () {
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
+      settle();
       const cam = camera();
       const sel = selectedObject();
       const hover = state.hover;
+      // The list beside the panorama marks what is selected here, so it is told when that changes.
+      if (marksNow() !== lastMarks) { lastMarks = marksNow(); listsChanged(); }
 
       // Ground cursor: a one-metre disc lying on the ground under the pointer.
       const spot = state.menu || (hover && hover.kind === 'ground' && !state.drag ? hover : null);
@@ -990,14 +1475,15 @@ window.Planner = (function () {
       const marked = (id) => (id === state.pinned ? 'selected' : id === pointed ? 'hover' : null);
       const shapes = [];
       for (const zone of shown.zones) {
+        if (isHidden(zone)) continue;
         const polygons = drawZone(cam, zone, marked(zone.id));
         if (polygons.length) shapes.push({ id: zone.id, proposal: true, polygons });
       }
       // Far objects first, so nearer ones are drawn over them.
-      const ordered = [...shown.objects, ...state.objects].sort((a, b) => Math.hypot(b.x, b.y, b.z) - Math.hypot(a.x, a.y, a.z));
+      const ordered = [...shown.objects, ...(state.showOwn ? state.objects : [])].filter((o) => !isHidden(o)).sort((a, b) => Math.hypot(b.x, b.y, b.z) - Math.hypot(a.x, a.y, a.z));
       for (const obj of ordered) {
         const emphasis = obj.proposal ? marked(obj.id)
-          : sel === obj ? 'selected' : hover && hover.kind === 'object' && hover.id === obj.id ? 'hover' : null;
+          : isChosen(obj.id) ? 'selected' : hover && hover.kind === 'object' && hover.id === obj.id ? 'hover' : null;
         shapes.push({ id: obj.id, proposal: !!obj.proposal, polygons: drawObject(cam, obj, emphasis) });
       }
       state.shapes = shapes.reverse();   // nearest first, for picking; areas on the ground last
@@ -1008,9 +1494,29 @@ window.Planner = (function () {
         if (item) drawProposalLabel(cam, item, shapes);
       }
 
+      if (sel && !many()) {
+        // A path's curve handles: small squares along its middle line, to drag sideways.
+        bendHandles(cam, sel).forEach((p, i) => {
+          if (!p) return;
+          const hot = (hover && hover.kind === 'bend' && hover.i === i) || (state.drag && state.drag.kind === 'bend' && state.drag.i === i);
+          ctx.beginPath();
+          ctx.rect(p[0] - BEND_HANDLE, p[1] - BEND_HANDLE, 2 * BEND_HANDLE, 2 * BEND_HANDLE);
+          ctx.fillStyle = hot ? '#ffd23f' : '#fff';
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = '#16202a';
+          ctx.stroke();
+        });
+        // Pointed at, a curve handle says what it is for. Not while it is being dragged.
+        if (hover && hover.kind === 'bend' && !state.drag) {
+          const p = bendHandles(cam, sel)[hover.i];
+          const ends = hover.i === 0 || hover.i === bendHandles(cam, sel).length - 1;
+          if (p) labelAt(p[0], p[1] - BEND_HANDLE - 4, ends ? 'Drag sideways to curve the path here' : 'Drag sideways to curve · double-click to remove');
+        }
+      }
       if (sel) {
-        // Rotate handle with a line back to the object.
-        const h = handleOnScreen(cam, sel);
+        // Rotate handle with a line back to the object. With several selected it turns them all.
+        const h = many() ? groupHandleOnScreen(cam, chosen(), sel) : handleOnScreen(cam, sel);
         if (h) {
           ctx.beginPath();
           ctx.moveTo(h.from[0], h.from[1]);
@@ -1028,17 +1534,18 @@ window.Planner = (function () {
         }
       }
 
-      holder.dataset.cursor = state.drag ? (state.drag.kind === 'rotate' ? 'rotate' : 'move')
-        : !hover ? '' : hover.kind === 'handle' ? 'rotate'
-          : hover.kind === 'object' ? (sel && hover.id === sel.id ? 'move' : 'pointer')
+      holder.dataset.cursor = state.drag ? (state.drag.kind === 'rotate' ? 'rotate' : state.drag.kind === 'bend' && sel ? bendCursor(cam, sel, state.drag.i) : 'move')
+        : !hover ? '' : hover.kind === 'handle' ? 'rotate' : hover.kind === 'bend' && sel ? bendCursor(cam, sel, hover.i)
+          : hover.kind === 'object' ? (isChosen(hover.id) ? 'move' : 'pointer')
             : hover.kind === 'proposal' ? 'pointer' : 'ground';
     }
 
-    updateStatus();
+    setShowOwn(state.showOwn);
     draw();
+    ready = true;
 
     return {
-      setProposals, showProposals,
+      setProposals, showProposals, showOwn: setShowOwn, lists, focus, hide: setHidden,
       destroy() {
         cancelAnimationFrame(frame);
         flush();   // do not lose a change made just before closing
@@ -1055,5 +1562,5 @@ window.Planner = (function () {
     };
   }
 
-  return { attach, CATEGORIES, CAMERA_HEIGHT };
+  return { attach, CAMERA_HEIGHT };
 })();

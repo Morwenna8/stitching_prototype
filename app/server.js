@@ -114,6 +114,9 @@ function exec(cmd, args, { timeoutMs = 10 * 60 * 1000, onLine, onStart } = {}) {
 const lastLine = (text) =>
   text.split(/[\r\n]+/).map((s) => s.trim()).filter((s) => s && !/^\[[|. ]*\]$/.test(s)).pop() || '';
 
+// The ground maps (ground-map.js): made when a panorama is stitched, and made again on request.
+const groundMap = require('./ground-map')({ exec, python: PYTHON, pipeline: path.join(__dirname, 'pipeline'), depthModel: DEPTH_MODEL, segmentModel: SEGMENT_MODEL });
+
 async function imageSize(file) {
   const { out } = await exec('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file]);
   const w = Number(/pixelWidth: (\d+)/.exec(out)?.[1]);
@@ -271,19 +274,13 @@ async function stitchWithHugin(p) {
   // Terrain map for placing objects. Optional: without the model, or if this step
   // fails, the viewer falls back to a flat ground plane.
   let ground = null;
-  if (fs.existsSync(DEPTH_MODEL)) {
+  if (groundMap.can()) {
     enter('ground');
     await update(p, { stage: 'Mapping the ground' });
-    const labels = fs.existsSync(SEGMENT_MODEL) ? [`--segment=${SEGMENT_MODEL}`] : [];
-    const depth = await exec(PYTHON, [path.join(pipeline, 'depth.py'), work, DEPTH_MODEL, ...labels], { onStart: (stop) => { if (running) running.stop = stop; } });
+    const made = await groundMap.make(work, dir, { onStart: (stop) => { if (running) running.stop = stop; } });
     if (running && running.cancelled) return { ok: false, reason: 'Deleted while it was being stitched.' };
-    if (depth.code === 0) {
-      const { width, height, tMin, tMax, cameraHeight, replaceable } = JSON.parse(await fsp.readFile(path.join(work, 'ground.json'), 'utf8'));
-      await fsp.copyFile(path.join(work, 'ground.png'), path.join(dir, 'ground.png'));
-      ground = { width, height, tMin, tMax, cameraHeight, replaceable: !!replaceable };
-    } else {
-      console.warn(`Ground mapping failed for ${p.id}: ${lastLine(depth.out)}`);
-    }
+    if (made.error) console.warn(`Ground mapping failed for ${p.id}: ${lastLine(made.error)}`);
+    else ground = made;
     lap('ground');
   }
   // When only some of the photos made the panorama, the matcher notes every group it found.
@@ -1255,6 +1252,43 @@ app.post('/api/panoramas/:id/link/undo', async (req, res) => {
 
 // Replace the objects placed on the ground of a panorama. Positions are metres on the
 // ground plane relative to the camera; the catalogue of types lives in the client.
+// Ground maps made by older rules are made again, one panorama at a time, while the
+// server carries on: POST starts it (all that are out of date, or ?id= for one whatever
+// its rules), GET says how far it has got. What people placed is left where it is.
+const remap = { waiting: [], doing: null, done: 0, failed: [] };
+async function remapNext() {
+  if (remap.doing || !remap.waiting.length) return;
+  const id = remap.doing = remap.waiting.shift();
+  try {
+    const p = panoramas.find((x) => x.id === id);
+    if (p && p.status === 'done' && p.view) {
+      const made = await groundMap.remake(dirOf(id), p.view);
+      const still = panoramas.find((x) => x.id === id);
+      if (made.error) { remap.failed.push(id); console.warn(`Ground mapping failed for ${id}: ${lastLine(made.error)}`); }
+      else if (still && still.status === 'done') { await update(still, { ground: made, rev: (still.rev || 1) + 1 }); remap.done++; }
+    }
+  } catch (err) {
+    remap.failed.push(id);
+    console.warn(`Ground mapping failed for ${id}: ${err.message}`);
+  }
+  remap.doing = null;
+  remapNext();
+}
+const remapState = () => ({
+  outdated: panoramas.filter((p) => p.status === 'done' && groundMap.outdated(p.ground)).length,
+  waiting: remap.waiting.length, doing: remap.doing, done: remap.done, failed: remap.failed,
+});
+app.get('/api/ground', (req, res) => res.json(remapState()));
+app.post('/api/ground/remake', (req, res) => {
+  if (!groundMap.can()) return res.status(409).json({ error: 'The depth model is not installed, so no ground map can be made.' });
+  const one = typeof req.query.id === 'string' ? req.query.id : null;
+  const ids = panoramas.filter((p) => p.status === 'done' && p.view && (one ? p.id === one : groundMap.outdated(p.ground))).map((p) => p.id);
+  if (one && !ids.length) return res.status(404).json({ error: 'Not found.' });
+  for (const id of ids) if (id !== remap.doing && !remap.waiting.includes(id)) remap.waiting.push(id);
+  remapNext();
+  res.json(remapState());
+});
+
 app.put('/api/panoramas/:id/objects', express.json({ limit: '200kb' }), async (req, res) => {
   const p = panoramas.find((x) => x.id === req.params.id);
   if (!p) return res.status(404).json({ error: 'Not found.' });
@@ -1264,9 +1298,18 @@ app.put('/api/panoramas/:id/objects', express.json({ limit: '200kb' }), async (r
     [o.x, o.z, o.rot].every(Number.isFinite) && Math.abs(o.x) <= 300 && Math.abs(o.z) <= 300 &&
     (o.y === undefined || (Number.isFinite(o.y) && Math.abs(o.y) <= 100)) &&
     (o.k === undefined || (Number.isFinite(o.k) && o.k >= 0.05 && o.k <= 20)) &&
-    (o.len === undefined || (Number.isFinite(o.len) && o.len >= 0.1 && o.len <= 10)));
+    (o.len === undefined || (Number.isFinite(o.len) && o.len >= 0.1 && o.len <= 10)) &&
+    // When it was placed and last changed, in milliseconds: kept for the list of proposals.
+    [o.added, o.at].every((t) => t === undefined || (Number.isFinite(t) && t > 0)) &&
+    // A path's curve: how far its middle line is pushed sideways at each of its handles (path-curve.js).
+    (o.curve === undefined || (Array.isArray(o.curve) && o.curve.length >= 2 && o.curve.length <= 61 && o.curve.every((v) => Number.isFinite(v) && Math.abs(v) <= 60))) &&
+    // Where the handles stand along it (fractions, 0 to 1 in order) once any was added or taken away; as many as the curve has.
+    (o.joints === undefined || (Array.isArray(o.joints) && o.joints.length >= 2 && o.joints.length <= 61 && o.joints[0] === 0 && o.joints[o.joints.length - 1] === 1 &&
+      o.joints.every((v, i) => Number.isFinite(v) && (i === 0 || v > o.joints[i - 1])) && (o.curve === undefined || o.curve.length === o.joints.length))) &&
+    // Objects kept together carry the same group name.
+    (o.group === undefined || (typeof o.group === 'string' && /^[a-z0-9]{1,16}$/.test(o.group))));
   if (!valid) return res.status(400).json({ error: 'Invalid objects.' });
-  p.objects = list.map(({ id, type, x, y, z, rot, k, len }) => ({ id, type, x, y, z, rot, k, len }));
+  p.objects = list.map(({ id, type, x, y, z, rot, k, len, added, at, curve, joints, group }) => ({ id, type, x, y, z, rot, k, len, added, at, curve, joints, group }));
   await save();
   res.json({ ok: true, count: p.objects.length });
 });

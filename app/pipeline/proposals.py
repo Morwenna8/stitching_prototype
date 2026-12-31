@@ -384,7 +384,8 @@ def build(subs, found, eye_xy, reach=None):
 
     def note(it, drawn, **more):
         s = it["main"]
-        report.append({"id": s["id"], "typeId": s["typeId"], "label": s.get("label"), "up": it["up"], "down": it["down"], "drawnAs": drawn, **more})
+        report.append({"id": s["id"], "typeId": s["typeId"], "label": s.get("label"), "up": it["up"], "down": it["down"], "drawnAs": drawn,
+                       "createdAt": s.get("createdAt"), **more})
 
     def zone(s, tris, colour, suffix="", hatch=False):
         if not tris:

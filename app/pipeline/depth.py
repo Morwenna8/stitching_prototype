@@ -15,8 +15,8 @@ is known. The views are then blended back into one map.
 With --segment, a second model (SegFormer trained on ADE20K) names what is seen in
 each direction. Trees, bushes and small street furniture are marked as replaceable:
 the ground is carried on underneath them, as if they were not there, so the viewer
-lets people put a new object where one of those stands. Buildings, walls and fences
-are not marked.
+lets people put a new object where one of those stands. Fences, railings, poles and
+vehicles are never ground: their tops can look level, but nothing is placed on them.
 """
 import json
 import math
@@ -44,6 +44,14 @@ SEGMENT_SIZE = 512    # input size of the labelling model
 REPLACEABLE = {"tree", "plant", "palm", "flower", "bench", "chair", "seat", "armchair", "stool", "table",
                "coffee table", "pot", "vase", "ashcan", "barrel", "box", "basket", "bicycle", "minibike",
                "plaything", "sculpture", "swivel chair"}
+# ADE20K labels of things that are never ground, however level their tops look: the
+# curved-over top of a fence and the roof of a car both pass for ground by shape alone,
+# and objects placed there sat on the fence or the car. Walls and buildings are left to
+# their shape: brick paving is often labelled "wall", and it is ground.
+UPRIGHT = {"fence", "railing", "bannister", "column", "pole", "streetlight", "traffic light", "signboard", "bulletin board",
+           "trade name", "poster", "flag", "booth", "awning", "canopy", "tent", "tower",
+           "car", "bus", "truck", "van", "boat", "ship", "airplane", "person", "animal", "sky"}
+RULES = 2             # the rules this map is made by (2: fences, vehicles and the like are never ground); ground-map.js reads it
 
 
 def basis(yaw, pitch):
@@ -240,6 +248,7 @@ def main():
 
     # What stands in each direction: the label the overlapping views agree on most.
     replaceable = np.zeros((gh, gw), bool)
+    upright = np.zeros((gh, gw), bool)
     label = None
     if label_tiles:
         votes = np.zeros((len(label_names), gh, gw), np.float32)
@@ -253,6 +262,7 @@ def main():
         label = votes.argmax(axis=0)
         wanted = np.array([name in REPLACEABLE for name in label_names])
         replaceable = wanted[label] & (votes.sum(axis=0) > 1e-6)
+        upright = np.array([name in UPRIGHT for name in label_names])[label] & (votes.sum(axis=0) > 1e-6)
         del votes
     covered = weight > 1e-6
     log_t = np.where(covered, total / np.maximum(weight, 1e-6), math.log(T_MAX))
@@ -280,7 +290,8 @@ def main():
     ground = cv2.morphologyEx(ground, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)).astype(bool)
 
     # The top of a bush can look like ground by its shape alone. It is not: the ground is underneath.
-    ground &= ~replaceable
+    # Neither is the top of a fence or a car, and there is no ground to carry on under those.
+    ground &= ~replaceable & ~upright
     replaceable &= ~ground & covered
     if replaceable.any():
         # Under a replaceable thing the ground carries on. Its height there is taken from
@@ -307,7 +318,8 @@ def main():
     Image.fromarray(rgba, "RGBA").save(work / "ground.png")
     json.dump({"width": gw, "height": gh, "tMin": T_MIN, "tMax": T_MAX, "cameraHeight": cam_h,
                "views": len(tiles), "groundShare": round(float(ground.mean()), 3),
-               "replaceable": bool(labeller), "replaceableShare": round(float(replaceable.mean()), 3)}, open(work / "ground.json", "w"))
+               "replaceable": bool(labeller), "replaceableShare": round(float(replaceable.mean()), 3),
+               "rules": RULES if labeller else 1, "uprightShare": round(float(upright.mean()), 3)}, open(work / "ground.json", "w"))
     print(f"done ground map {gw}x{gh}, {ground.mean():.0%} ground, {replaceable.mean():.0%} replaceable", flush=True)
 
 

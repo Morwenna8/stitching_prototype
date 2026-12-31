@@ -51,17 +51,25 @@
   <div id="viewer" class="viewer" hidden role="dialog" aria-modal="true" aria-labelledby="viewer-title">
     <div class="viewer-bar">
       <div class="viewer-heading">
-        <h2 id="viewer-title"></h2>
+        <h2 id="viewer-title" class="titled"></h2>
         <p id="viewer-note"></p>
       </div>
       <div class="segmented" role="group" aria-label="View mode">
         <i class="thumb" aria-hidden="true"></i>
-        <button type="button" id="mode-sphere" aria-pressed="false">Look around</button>
-        <button type="button" id="mode-flat" aria-pressed="false">Flat</button>
-        <button type="button" id="mode-photos" aria-pressed="false" hidden>Photos</button>
+        <button type="button" id="mode-sphere" aria-pressed="false" title="Show 360° view">Look around</button>
+        <button type="button" id="mode-flat" aria-pressed="false" title="Show panorama">Flat</button>
+        <button type="button" id="mode-photos" aria-pressed="false" title="Show the photos it was made from" hidden>Photos</button>
       </div>
       <div id="after-tools" class="after-tools" hidden>
-        <button type="button" id="after-toggle" class="bar-btn" aria-pressed="false" hidden>Show proposals</button>
+        <!-- Each show/hide button shares its rectangle with a square list button, which opens the list of those proposals (proposal-list.js). -->
+        <span class="split-btn">
+          <button type="button" id="own-toggle" class="bar-btn" aria-pressed="true" hidden>Hide your proposals</button>
+          <button type="button" id="own-list" class="bar-btn split-list" aria-controls="plist" aria-expanded="false" aria-label="Show list of your proposals" title="Show list of your proposals"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+        </span>
+        <span class="split-btn">
+          <button type="button" id="after-toggle" class="bar-btn" aria-pressed="false" hidden>Show other proposals</button>
+          <button type="button" id="after-list" class="bar-btn split-list" aria-controls="plist" aria-expanded="false" aria-label="Show list of other proposals" title="Show list of other proposals"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+        </span>
         <button type="button" id="after-redraw" class="bar-btn">Draw proposals</button>
         <button type="button" id="link-start" class="bar-btn" hidden>Link to the map</button>
       </div>
@@ -83,12 +91,36 @@
     <div class="viewer-body">
       <div id="viewer-stage" class="viewer-stage"></div>
       <div id="link-map" class="link-map" hidden aria-label="Map for choosing the landmark"></div>
+      <!-- The list of your or others' proposals in the open panorama (proposal-list.js). -->
+      <aside id="plist" class="side plist" hidden aria-labelledby="plist-title">
+        <div class="side-head">
+          <h2 id="plist-title"></h2>
+          <div class="side-sort" role="group" aria-label="Order of the list">
+            <button type="button" id="plist-new" aria-pressed="true">Newest</button>
+            <button type="button" id="plist-name" aria-pressed="false">A–Z</button>
+          </div>
+          <button type="button" id="plist-close" class="side-x" aria-label="Close the list" title="Close">×</button>
+        </div>
+        <form id="plist-search" class="side-search" role="search">
+          <input id="plist-text" type="search" placeholder="Search" aria-label="Search proposals by name" autocomplete="off">
+        </form>
+        <div id="plist-list" class="side-list"></div>
+      </aside>
     </div>
   </div>
 
   <script src="/vendor/leaflet/leaflet.js"></script>
   <script src="/vendor/pannellum/pannellum.js"></script>
+  <script src="/tips.js"></script>
+  <script src="/title-edit.js"></script>
+  <script src="/catalog.js"></script>
+  <script src="/place-menu.js"></script>
+  <script src="/slope.js"></script>
+  <script src="/path-curve.js"></script>
+  <script src="/proposal-style.js"></script>
   <script src="/planner.js"></script>
+  <script src="/layers.js"></script>
+  <script src="/proposal-list.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

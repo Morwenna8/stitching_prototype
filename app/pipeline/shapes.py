@@ -166,6 +166,11 @@ def build(drawn, pose, eye, models, found=None):
     heading = math.radians(pose["headingDeg"])
     lean = tilt.matrix(pose.get("pitchDeg") or 0, pose.get("rollDeg") or 0)
     names = {r["id"]: r.get("label") or r["typeId"].replace("-", " ").capitalize() for r in drawn["report"]}
+    # The type of each proposal and the model of each piece: the viewer draws them in the
+    # shapes and colours of what people place there (public/proposal-style.js).
+    kinds = {r["id"]: r["typeId"] for r in drawn["report"]}
+    # When each was proposed (milliseconds), for lists that put the newest first.
+    when = {r["id"]: r["createdAt"] for r in drawn["report"] if isinstance(r.get("createdAt"), (int, float))}
 
     def seen(points):
         d = np.asarray(points, float).reshape(-1, 3) - np.asarray(eye, float)
@@ -193,8 +198,10 @@ def build(drawn, pose, eye, models, found=None):
             continue                                  # behind a hill
         x, y, z = seen([o["x"], o["y"], o["z"]])[0].tolist()
         objects.append({"id": o["id"], "of": o["of"], "name": names.get(o["of"], model.replace("-", " ").capitalize()),
+                        "model": model, **({"type": kinds[o["of"]]} if o["of"] in kinds else {}),
                         "colour": list(COLOURS.get(model, STREET)), "x": x, "y": y, "z": z,
-                        "rot": round((o.get("rotationDeg", 0) - pose["headingDeg"]) % 360, 1), "parts": parts})
+                        "rot": round((o.get("rotationDeg", 0) - pose["headingDeg"]) % 360, 1), "parts": parts,
+                        **({"at": when[o["of"]]} if o["of"] in when else {})})
     zones = []
     for zn in drawn["zones"]:
         faces = zn["faces"]
@@ -206,6 +213,9 @@ def build(drawn, pose, eye, models, found=None):
         # Of a surface partly hidden, scraps of a triangle or two are not worth an outline.
         rings = [seen(r).tolist() for r in outlines(zn["vertices"], faces) if not (cut and len(r) < 5)]
         if rings:
-            zones.append({"id": zn["id"], "of": zn["id"], "name": names.get(zn["id"], "Proposal"),
-                          "colour": [round(255 * c) for c in zn["colour"][:3]], "away": bool(zn.get("hatch")), "rings": rings})
+            of = next((k for k in names if zn["id"].startswith(k)), zn["id"])   # a proposal drawn as several areas
+            zones.append({"id": zn["id"], "of": of, "name": names.get(of, "Proposal"),
+                          "colour": [round(255 * c) for c in zn["colour"][:3]], "away": bool(zn.get("hatch")), "rings": rings,
+                          **({"type": kinds[of]} if of in kinds else {}),
+                          **({"at": when[of]} if of in when else {})})
     return {"objects": objects, "zones": zones}
